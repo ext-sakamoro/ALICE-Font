@@ -319,6 +319,13 @@ fn glyph_sdf_size() -> usize {
     GLYPH_SDF_SIZE
 }
 
+/// The `alice_font` extension module (the shared library built from this crate with
+/// `--crate-type cdylib --features pyo3`, see `scripts/test_python_bindings.py`)
+#[pymodule]
+fn alice_font(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_module(m)
+}
+
 /// Register the alice_font Python module
 pub fn register_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMetaFontParams>()?;
