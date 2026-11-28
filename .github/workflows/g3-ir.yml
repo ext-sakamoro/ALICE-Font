@@ -91,14 +91,8 @@ jobs:
             os: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
-      # the IR check builds alice-font --all-features, which includes the pyo3 feature; pyo3 0.22
-      # supports Python up to 3.13 and the runner's default python3 moved past it, so this job names
-      # its interpreter exactly (the check tests fneg of fma, not Python). Removed when pyo3 moves to
-      # a release that supports the runner's Python; that change also adds a lane building the pyo3
-      # feature on the runner's current Python
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.13.18"
+      # the IR check builds alice-font --all-features (pyo3 included) with the runner's python3; ci.yml's
+      # pyo3 job builds and tests the bindings on that same interpreter
       - name: Interpreter for the pyo3 build
         run: |
           python3 --version

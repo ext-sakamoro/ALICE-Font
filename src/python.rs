@@ -319,6 +319,21 @@ fn glyph_sdf_size() -> usize {
     GLYPH_SDF_SIZE
 }
 
+// CPython allocates every object (and the pyclass contents inside it) on a 16-byte boundary; a pyclass
+// whose contents need a larger alignment is undefined behaviour (debug builds abort with a misaligned
+// pointer dereference, release builds run silently on a misaligned address). Hold such data in a Box.
+const _: () = assert!(core::mem::align_of::<PyMetaFontParams>() <= 16);
+const _: () = assert!(core::mem::align_of::<PyGlyphGenerator>() <= 16);
+const _: () = assert!(core::mem::align_of::<PyGlyphSdf>() <= 16);
+const _: () = assert!(core::mem::align_of::<PyFontLicense>() <= 16);
+
+/// The `alice_font` extension module (the shared library built from this crate with
+/// `--crate-type cdylib --features pyo3`, see `scripts/test_python_bindings.py`)
+#[pymodule]
+fn alice_font(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_module(m)
+}
+
 /// Register the alice_font Python module
 pub fn register_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMetaFontParams>()?;
