@@ -175,9 +175,9 @@ jobs:
         run: python3 scripts/api_boundary.py
 
   pyo3:
-    # every feature, pyo3 included, against a pinned Python (the pyo3 0.22 build script refuses a Python newer
-    # than it supports); runner-only, the local preflight does not reproduce it
-    name: Clippy (all features incl. pyo3, Python 3.12)
+    # every feature, pyo3 included, against the runner image's own python3 (no setup-python pin): when the
+    # image moves to a Python newer than pyo3 supports, this job goes red first
+    name: Clippy + Python binding tests (all features incl. pyo3, runner python3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -185,24 +185,22 @@ jobs:
           # the identifier-move steps below compare with the last release or origin/main, which a
           # shallow checkout does not have
           fetch-depth: 0
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (all features, all targets)
-        env:
-          PYO3_PYTHON: python3.12
         run: |
           python3 --version
-          cargo clippy --workspace --all-features --all-targets -- -D warnings
+          PYO3_PYTHON="$(command -v python3)" cargo clippy --workspace --all-features --all-targets -- -D warnings
       - name: Clippy (library code, float transcendentals forbidden; all features incl. pyo3)
         env:
-          PYO3_PYTHON: python3.12
           CLIPPY_CONF_DIR: .github/clippy-lib
-        run: cargo clippy --lib --all-features -- -D warnings
+        run: PYO3_PYTHON="$(command -v python3)" cargo clippy --lib --all-features -- -D warnings
+      # builds the extension for this python3, imports it and checks every binding against values the
+      # script computes itself; fails when no test ran
+      - name: Python binding tests (runner python3)
+        run: python3 scripts/test_python_bindings.py
       # another crate's PREVIOUS_*_SEMANTICS_IDS is used only as a whole list (an upstream empties it on
       # a major version; scripts/upstream_previous_ids_check.py, shared with the other ALICE crates)
       - name: Upstream previous identifiers (test, then whole-list uses only)
