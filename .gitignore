@@ -1,6 +1,6 @@
 
 /target/
-Cargo.lock
+/Cargo.lock
 
 # Subcrate build artefacts (tools/*/target etc.) — root-level `/target/`
 # only covers the workspace root, so tools/import-font, tools/render-ref
@@ -9,6 +9,8 @@ Cargo.lock
 **/Cargo.lock
 # the G3 syntax-tree tool is built with --locked: its lock is tracked (identical in every carrier)
 !/tools/no-outer-fneg-of-fma/Cargo.lock
+# the fuzz crate resolves git dependencies on branch main: its lock is tracked so a fuzz build does not re-resolve
+!/fuzz/Cargo.lock
 
 # README media capture intermediates (Playwright WEBM). Only the final
 # MP4 (docs/media/*.mp4) are committed — WEBM is the raw Playwright
