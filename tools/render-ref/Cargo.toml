@@ -12,3 +12,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [package.metadata.alice]
 surfaces = []
+
+# built on its own, not as a member of the root workspace (the root also lists it in exclude)
+[workspace]
