@@ -1,6 +1,5 @@
 
 /target/
-/Cargo.lock
 
 # Subcrate build artefacts (tools/*/target etc.) — root-level `/target/`
 # only covers the workspace root, so tools/import-font, tools/render-ref
