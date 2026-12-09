@@ -32,7 +32,7 @@ sdf = ["dep:alice-sdf", "std"]
 [workspace]
 members = [".", "crates/alice-sfnt"]
 # fuzz/ and tools/render-ref are packages of their own (built on their own, not with the workspace)
-exclude = ["fuzz", "tools/render-ref"]
+exclude = ["fuzz", "tools/render-ref", "tools/real-font-join"]
 
 [dependencies]
 pyo3 = { version = "0.30", optional = true, features = ["extension-module"] }

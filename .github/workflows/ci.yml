@@ -44,6 +44,10 @@ jobs:
       # feature set includes the default std)
       - name: Test (release profile, full native feature set)
         run: cargo test --workspace --release --features "$NATIVE_FEATURES"
+      # tools/real-font-join is outside the workspace: its per-page subset (every outline byte-identical to
+      # the source), the field contract per glyph and the one checksum the browser runs also give
+      - name: Test (real-font join tool)
+        run: cargo test --release --locked --manifest-path tools/real-font-join/Cargo.toml
       # ALICE-Law G11: ALICE-Law's own self-check at the pinned revision (table, rows, shared copies, own copies
       # at their targets, manifest and its anchors)
       - name: ALICE-Law G11 self-check (the four G11 checks at the pinned revision)

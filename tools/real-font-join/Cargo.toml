@@ -1,0 +1,24 @@
+[package]
+name = "real-font-join"
+version = "0.1.0"
+edition = "2021"
+description = "Per-page TrueType outline subset and the on-device glyph build from it (parse, flatten, outline raster), native and wasm, with a byte-identity check of the subset and one checksum across targets. Not used at runtime."
+license = "LicenseRef-Proprietary"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+alice-font = { path = "../..", default-features = false, features = ["std"] }
+alice-sfnt = { path = "../../crates/alice-sfnt" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# kept at the version of the wasm-bindgen CLI that generates web/pkg (the schema must match exactly)
+wasm-bindgen = "=0.2.129"
+
+[package.metadata.alice]
+surfaces = []
+
+# built on its own, not as a member of the root workspace (the root also lists it in exclude)
+[workspace]
