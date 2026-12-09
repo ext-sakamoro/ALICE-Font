@@ -150,7 +150,7 @@ evidence = [
 ]
 mutant = "measured 2026-11-14 on main f0099f7, each reverted: one byte appended to scripts/run_tests.sh (a shared copy) makes scripts/shared_files.sh report 1 finding and exit 1; renaming the semantics_golden canary in conformance/g11-own.toml to a test that does not exist (and regenerating conformance/g11.toml) makes the self-check's g11-table and g11-rows exit 1 ('canary tests/semantics_golden.rs: 0 fn named checker_rejects_a_mutant'); dropping the G6 row makes them exit 1 ('G6 is pass and has no row')"
 since = ""
-note = "clause (c) is checked by scripts/shared_files.sh against ALICE-Law 7c14f3e1 (every copy at its row's bytes or its pending row's target); (a) and (b) per gate are the rows of conformance/g11.toml, checked by the ALICE-Law G11 self-check step"
+note = "clause (c) is checked by scripts/shared_files.sh against ALICE-Law 44a0dfb2 (every copy at its row's bytes or its pending row's target); (a) and (b) per gate are the rows of conformance/g11.toml, checked by the ALICE-Law G11 self-check step"
 reference_repo = "ALICE-Sync"
 
 [G12]
