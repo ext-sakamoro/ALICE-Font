@@ -171,6 +171,38 @@ pub fn build_page(
     })
 }
 
+/// A field-shaped loop for comparing engines (web/bench.js runs the same loop in JS): for each texel of
+/// a 64 x 64 tile, the distance to the nearest of 64 segments of a circle, `reps` times; returns the sum
+/// of the distances, so the work can not be skipped
+pub fn bench_field(reps: u32) -> f32 {
+    const N: usize = 64;
+    const S: usize = 64;
+    let mut pts = [(0.0f32, 0.0f32); S + 1];
+    for (k, p) in pts.iter_mut().enumerate() {
+        let a = k as f32 * std::f32::consts::TAU / S as f32;
+        *p = (0.5 + 0.35 * a.cos(), 0.5 + 0.35 * a.sin());
+    }
+    let mut sum = 0.0f32;
+    for _ in 0..reps {
+        for r in 0..N {
+            for c in 0..N {
+                let (px, py) = ((c as f32 + 0.5) / N as f32, (r as f32 + 0.5) / N as f32);
+                let mut best = f32::MAX;
+                for w in pts.windows(2) {
+                    let ((ax, ay), (bx, by)) = (w[0], w[1]);
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let t =
+                        (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                    let (qx, qy) = (ax + t * dx - px, ay + t * dy - py);
+                    best = best.min(qx * qx + qy * qy);
+                }
+                sum += best.sqrt();
+            }
+        }
+    }
+    sum
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::prelude::*;
@@ -193,6 +225,11 @@ mod web {
             b.checksum as f64,
             f64::from(b.min_em),
         ])
+    }
+    /// [`super::bench_field`] for the page: the loop's sum (the page takes the time)
+    #[wasm_bindgen(js_name = bench_field)]
+    pub fn bench_field_wasm(reps: u32) -> f32 {
+        super::bench_field(reps)
     }
 }
 

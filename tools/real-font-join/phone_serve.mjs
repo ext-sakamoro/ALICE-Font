@@ -1,7 +1,7 @@
 // serves web/ (and fixtures/) to a phone on the same network and checks what web/phone.html posts back:
 // each take must build all glyphs on the thread it was asked for and give LETTER_CHECKSUM (src/lib.rs)
 // usage: node phone_serve.mjs [port]   (run ./build_web.sh first; open http://<this machine>:<port>/phone.html)
-// exit 0 when 3 main + 3 background takes all pass, 1 on any failure, 2 when no result arrives in 10 min
+// exit 0 when 3 main + 3 background takes and 3 bench takes (same sum in wasm and JS) all pass, 1 on any failure, 2 when no result arrives in 10 min
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
@@ -11,6 +11,7 @@ const EXPECT = Number(readFileSync(join(ROOT, 'src/lib.rs'), 'utf8').match(/LETT
 const GLYPHS = new Set([...readFileSync(join(ROOT, 'fixtures/letter.txt'), 'utf8')].filter((c) => !/\s/u.test(c))).size;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 const takes = [];
+const benches = [];
 let bad = 0;
 const server = createServer((q, s) => {
   const p = new URL(q.url, 'http://x').pathname;
@@ -22,6 +23,14 @@ const server = createServer((q, s) => {
       const v = JSON.parse(body);
       if (v.ua) { console.log(JSON.stringify({ ua: v.ua })); return; }
       if (v.done) { finish(); return; }
+      if (v.bench) {
+        // the two loops compute the same sum (f32 in wasm, f64 in JS): a different sum means one skipped work
+        const why = !(Math.abs(v.wasm_sum - v.js_sum) <= 1e-3 * v.js_sum) ? `sums differ: wasm ${v.wasm_sum}, js ${v.js_sum}` : null;
+        if (why) bad++;
+        benches.push(v);
+        console.log(JSON.stringify({ bench: v.take, pass: !why, ...(why ? { why } : {}), reps: v.reps, wasm_ms: v.wasm_ms, js_ms: v.js_ms, wasm_over_js: v.wasm_ms / v.js_ms }));
+        return;
+      }
       const why = !v.ok ? v.err : v.r.checksum !== EXPECT ? `checksum ${v.r.checksum} != ${EXPECT}` : v.r.glyphs !== GLYPHS ? `glyphs ${v.r.glyphs} != ${GLYPHS}`
         : v.r.on_main_thread !== (v.thread === 'main') ? `asked for ${v.thread}, ran ${v.r.on_main_thread ? 'on' : 'off'} the main thread` : null;
       if (why) bad++;
@@ -37,9 +46,9 @@ const server = createServer((q, s) => {
 });
 function finish() {
   const n = (t) => takes.filter((v) => v.thread === t).length;
-  if (n('main') !== 3 || n('background') !== 3) { console.error(`takes: main ${n('main')}, background ${n('background')} (want 3 + 3)`); bad++; }
-  if (process.env.PHONE_RESULTS) writeFileSync(process.env.PHONE_RESULTS, JSON.stringify(takes));
-  console.log(bad ? `FAIL: ${bad} failing` : `PASS: 6 takes, checksum ${EXPECT}, ${GLYPHS} glyphs each`);
+  if (n('main') !== 3 || n('background') !== 3 || benches.length !== 3) { console.error(`takes: main ${n('main')}, background ${n('background')}, bench ${benches.length} (want 3 + 3 + 3)`); bad++; }
+  if (process.env.PHONE_RESULTS) writeFileSync(process.env.PHONE_RESULTS, JSON.stringify({ takes, benches }));
+  console.log(bad ? `FAIL: ${bad} failing` : `PASS: 6 takes, checksum ${EXPECT}, ${GLYPHS} glyphs each; 3 bench takes`);
   process.exit(bad ? 1 : 0);
 }
 setTimeout(() => { console.error('no complete result in 10 min'); process.exit(2); }, 600000).unref();
