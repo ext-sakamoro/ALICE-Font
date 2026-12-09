@@ -12,6 +12,7 @@ name = "alice-font"
 version = "0.8.0"
 dependencies = [
  "alice-det-math",
+ "alice-sfnt",
  "alice-zip",
 ]
 

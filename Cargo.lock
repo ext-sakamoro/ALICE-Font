@@ -17,6 +17,7 @@ version = "0.8.0"
 dependencies = [
  "alice-det-math",
  "alice-sdf",
+ "alice-sfnt",
  "alice-zip",
  "pyo3",
  "serde",

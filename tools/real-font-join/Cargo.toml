@@ -10,7 +10,7 @@ publish = false
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-alice-font = { path = "../..", default-features = false, features = ["std"] }
+alice-font = { path = "../..", default-features = false, features = ["std", "sfnt"] }
 alice-sfnt = { path = "../../crates/alice-sfnt" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
