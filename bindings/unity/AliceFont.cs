@@ -122,9 +122,13 @@ namespace AliceEngine.Font
                 _ptr = aa_font_generator_new(ref p);
             }
 
+            /// <exception cref="ArgumentException">the byte has no glyph (no placeholder is drawn)</exception>
             public Glyph Generate(byte ch)
             {
-                return new Glyph(aa_font_generator_generate(_ptr, ch));
+                IntPtr g = aa_font_generator_generate(_ptr, ch);
+                if (g == IntPtr.Zero)
+                    throw new ArgumentException($"byte 0x{ch:X2} has no glyph", nameof(ch));
+                return new Glyph(g);
             }
 
             public void Dispose()

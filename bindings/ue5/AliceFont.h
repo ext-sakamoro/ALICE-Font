@@ -74,6 +74,7 @@ float aa_font_params_serif_length(const AliceFontParams* p);
 
 AliceFontGenerator aa_font_generator_new(const AliceFontParams* params);
 void               aa_font_generator_free(AliceFontGenerator gen);
+/* NULL when the byte has no glyph (no placeholder glyph is returned) */
 AliceFontGlyphSdf  aa_font_generator_generate(AliceFontGenerator gen, uint8_t ch);
 
 // --- GlyphSdf ---
@@ -131,6 +132,7 @@ inline GeneratorPtr CreateGenerator(const AliceFontParams& Params)
     return GeneratorPtr(aa_font_generator_new(&Params));
 }
 
+/** An empty GlyphPtr when the byte has no glyph (check it before use) */
 inline GlyphPtr GenerateGlyph(const GeneratorPtr& Gen, uint8_t Ch)
 {
     return GlyphPtr(aa_font_generator_generate(Gen.get(), Ch));
