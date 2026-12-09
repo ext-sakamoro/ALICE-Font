@@ -1,8 +1,8 @@
 //! Hiragana glyph rendering — U+3040 to U+309F
 //!
 //! S3 implementation. The five vowels (あいうえお) are wired up with
-//! parametric stroke skeletons; the remaining 80 characters fall through
-//! to a placeholder until later sub-steps of S3 land. See
+//! parametric stroke skeletons; a character without a skeleton returns
+//! `GlyphError::NoGlyph` (nothing is drawn for it). See
 //! `docs/CJK_KANA_SPEC.md` for the full specification.
 //!
 //! SPDX-License-Identifier: LicenseRef-Proprietary
@@ -26,8 +26,8 @@ pub fn generate(ch: char, params: &MetaFontParams) -> Result<GlyphSdf, GlyphErro
 }
 
 /// Build the stroke skeleton for a hiragana character. Returns `None` for
-/// characters that aren't implemented yet (so the caller can render a
-/// placeholder rather than panic).
+/// characters that aren't implemented yet (the caller returns
+/// `GlyphError::NoGlyph`, nothing is drawn).
 pub(crate) fn build_skeleton(ch: char) -> Option<GlyphSkeleton> {
     match ch {
         'あ' => Some(build_a()),

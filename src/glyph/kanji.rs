@@ -2319,7 +2319,7 @@ fn component_strokes(ch: char, b: Bbox) -> Option<Vec<Stroke>> {
             Stroke::line(m(0.15, 0.35), m(0.85, 0.35)),
             Stroke::line(m(0.1, 0.1), m(0.9, 0.1)),
         ],
-        // ---- placeholder fallback ------------------------------------------
+        // ---- no strokes for this component: the caller gets None (MissingPart) ----
         _ => return None,
     })
 }
@@ -2433,7 +2433,7 @@ mod tests {
     /// S6.2.1 grade 2 milestone — 全 160 字 の rendering smoke test。
     ///
     /// grade-1 と同一の contract (advance > 0 + inside pixel あり + 全 SDF 有限)。
-    /// `component_strokes` 未定義の 125 字は placeholder rectangle で render される
+    /// `component_strokes` 未定義の部品を含む字は `KanjiError::MissingPart` を返す (何も描かない)
     /// が、それでも inside pixel は生成されるので本テストは通過する (S6.1 で
     /// 実 Bezier skeleton に置換予定)。
     #[test]
@@ -2470,8 +2470,8 @@ mod tests {
     /// S6.2.1 grade 3 milestone — 全 199 字 の rendering smoke test。
     ///
     /// grade-1 / grade-2 と同一の contract。21 字は real IDS 分解経由で render、
-    /// 21 字は `component_strokes` 直接 Leaf render、残り ~157 字は placeholder
-    /// rectangle fallback (S6.1 Bezier skeleton 拡充後に real Bezier に置換予定)。
+    /// 21 字は `component_strokes` 直接 Leaf render、部品の無い字は
+    /// `KanjiError::MissingPart` を返す (何も描かない)。
     #[test]
     fn grade3_all_199_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
@@ -2506,7 +2506,7 @@ mod tests {
     /// S6.2.1 grade 4 milestone — 全 211 字 (Plan A superset) の rendering smoke test。
     ///
     /// grade-1/2/3 と同一 contract。13 字が real IDS 分解、16 字が直接 Leaf render、
-    /// 残り ~182 字は placeholder rectangle fallback (S6.1 拡充後に real Bezier 化)。
+    /// 部品の無い字は `KanjiError::MissingPart` を返す (何も描かない)。
     /// 20 都道府県漢字 (茨/媛/岡/潟/岐/熊/香/佐/埼/崎/滋/鹿/縄/井/沖/栃/奈/梨/阪/阜) 完全包含。
     #[test]
     fn grade4_all_211_chars_render_non_empty() {
@@ -2542,7 +2542,7 @@ mod tests {
     /// S6.2.1 grade 5 milestone — 全 186 字 (Plan B subset) の rendering smoke test。
     ///
     /// grade-1/2/3/4 と同一 contract。13 字が real IDS 分解、15 字が直接 Leaf render、
-    /// 残り ~158 字は placeholder rectangle fallback (S6.1 拡充後に real Bezier 化)。
+    /// 部品の無い字は `KanjiError::MissingPart` を返す (何も描かない)。
     /// canonical 193 との差 -7 字は後日 patch 予定 (MEXT 総数 vs char-level 差異)。
     #[test]
     fn grade5_all_186_chars_render_non_empty() {
@@ -2578,7 +2578,7 @@ mod tests {
     /// S6.2.1 grade 6 milestone — 全 182 字 (Plan B subset) の rendering smoke test。
     ///
     /// grade-1..5 と同一 contract。12 字が real IDS 分解、9 字が直接 Leaf render、
-    /// 残り ~161 字は placeholder rectangle fallback (S6.1 拡充後に real Bezier 化)。
+    /// 部品の無い字は `KanjiError::MissingPart` を返す (何も描かない)。
     /// canonical 191 との差 -9 字は後日 patch 予定。
     ///
     /// **教育漢字 全 6 学年 carrier coverage 完全達成 milestone** (1018/1026 = 99.2 %)。

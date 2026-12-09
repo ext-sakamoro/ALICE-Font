@@ -270,8 +270,9 @@ fn write_glyph_strokes_padded(out: &mut Vec<u8>, glyph: &SkeletonGlyph) {
 /// Text 文字列 → `MultiSkeletonGlyphPayload`。provider = ch → `SkeletonGlyph`。
 ///
 /// # Returns
-/// - `Some(payload)` — 少なくとも 1 char が provider により生成された
-/// - `None` — 全 char が unregistered (空 text 含む)
+/// - `Some(payload)` — 全 char を provider が生成した
+/// - `None` — provider が `None` を返した char が 1 つでもある (その char を黙って落とさない)、
+///   または text が空
 #[must_use]
 pub fn pack_skeleton_string<F>(text: &str, provider: F) -> Option<MultiSkeletonGlyphPayload>
 where
@@ -282,14 +283,13 @@ where
     let mut cursor_x = 0.0f32;
 
     for ch in text.chars() {
-        if let Some(g) = provider(ch) {
-            layout.push(SkeletonGlyphLayout {
-                codepoint: ch,
-                x_offset: cursor_x,
-            });
-            cursor_x += g.advance;
-            glyphs.push(g);
-        }
+        let g = provider(ch)?;
+        layout.push(SkeletonGlyphLayout {
+            codepoint: ch,
+            x_offset: cursor_x,
+        });
+        cursor_x += g.advance;
+        glyphs.push(g);
     }
 
     if glyphs.is_empty() {
@@ -492,6 +492,15 @@ mod tests {
             MULTI_SKELETON_UBO_SIZE <= 16 * 1024,
             "MULTI_SKELETON_UBO_SIZE > 16 KB webgl2 min"
         );
+    }
+
+    #[test]
+    fn pack_skeleton_string_refuses_a_string_with_a_char_it_cannot_pack() {
+        let params = crate::param::MetaFontParams::sans_regular();
+        // 愛 has no skeleton (a part without one); the rest do
+        assert!(crate::glyph::dispatcher::skeleton('愛', &params).is_none());
+        assert!(pack_skeleton_string("してる", skeleton_lookup(&params)).is_some());
+        assert!(pack_skeleton_string("愛してる", skeleton_lookup(&params)).is_none());
     }
 
     #[test]
