@@ -49,6 +49,7 @@ All notable changes to ALICE-Font will be documented in this file.
 
 ### Changed
 - `Cargo.lock` の serde / serde_core / serde_derive を 1.0.229 から 1.0.230 に上げた (1.0.229 が上流で取り下げられた、lock のみ)
+- `outline::raster::rasterize` が標本ごとに全ての境界片と全ての辺を測るのをやめた 内外の判定は行ごとに交点を 1 回だけ求めて数え (同じ判定・同じ演算、整数の和なので順は問わない)、距離は境界片を 16 x 16 の格子に分けて近い輪から探す 片や輪を飛ばすのは、計算した距離が今の最小を超えると f64 の丸め誤差の上界 (`8 u M` と `1 + 16 u`、`PieceGrid::nearest` の doc に導出) から言える時だけなので、出力は全片を測った時と bit まで同じ 試験: 合成した 46 形とレターの 76 字で全 4096 標本を全片の計算と bit 比較、距離が 1e-12 em しか違わない 2 片で近い方を選ぶこと、意味の golden は不変 76 字の 1 ページ (手元の arm64 で release、5 回の計測): 約 325 ms → 約 136 ms (切り分けの約 19 ms を含む) JIT の無い browser では同じ比で 7.5 s → 約 3.1 s と見込む (見込み、端末では未計測)
 - `alice-sfnt` の差分試験の参照を ttf-parser (保守終了、RUSTSEC-2026-0192) から read-fonts の生の表 (glyf の点と flag・合成字の部品・hmtx・cmap の subtable) と skrifa (CFF / CFF2 の charstring) に替えた 点から区間を作る規則 (暗黙の中点・曲線外の点から始まる輪郭・1 点の輪郭) は試験の中に書き、手で組んだ輪郭の単体試験 7 本で固定 合成字は部品の座標系で中点を取ってから配置する (OpenType の規則どおり) 同じ点へ戻る線と描かない輪郭は両側で数えて落とし、同梱の font での件数を試験が固定する (件数が変われば fail) 旧参照で要った調整の件数 (空の bounding box 4 / cmap の glyph 0 が 5 / cubic2.otf を描けない 4 等) は試験に基準として残し、新参照ではどれも調整にならない desktop の system font 1 組 (792 face / 2,408,382 字形 / 51,904,512 回の cmap 参照) で差 0 `tools/render-ref` も skrifa に替え、5 字の出力 PNG が旧版と byte 一致 lock から ttf-parser が消えた
 - `alice-sfnt` の暗黙の中点の単体試験を、2 つの曲線外の点の y が違う形にした (y を誤る中点の変異が全試験を通っていた)
 - `Cargo.lock` の serde_json を 1.0.154 から 1.0.157 に上げた (RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659、cargo-deny が red、lock のみ)

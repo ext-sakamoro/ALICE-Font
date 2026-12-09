@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 
 use super::OutlineGlyph;
 use crate::glyph::{GlyphSdf, GLYPH_SDF_SIZE};
+use crate::law_float::{law_max_f64, law_min_f64};
 use crate::stroke::Point2;
 
 /// Left edge of the tile, em
@@ -152,20 +153,226 @@ pub fn rasterize(glyph: &OutlineGlyph) -> Result<GlyphSdf, RasterizeError> {
     let bottom = f64::from(TILE_EM_BOTTOM);
     let w = f64::from(TILE_EM_RIGHT) - left;
     let h = f64::from(TILE_EM_TOP) - bottom;
+    let grid = PieceGrid::new(&boundary);
+    let mut row = Vec::new();
+    let mut near = 0usize;
+    let mut seen = alloc::vec![u32::MAX; boundary.len()];
+    let mut stamp = 0u32;
     for py in 0..GLYPH_SDF_SIZE {
         let y = bottom + (py as f64 + 0.5) / n * h;
+        row_crossings(&segs, y, &mut row);
         for px in 0..GLYPH_SDF_SIZE {
             let x = left + (px as f64 + 0.5) / n * w;
-            let d2 = boundary
-                .iter()
-                .map(|s| dist2(s, x, y))
-                .fold(f64::INFINITY, crate::law_float::law_min_f64);
+            let (d2, at) = grid.nearest(&boundary, x, y, near, &mut seen, stamp);
+            stamp += 1;
+            near = at;
             let d = alice_det_math::ops::sqrt64(d2);
-            let signed = if winding(&segs, x, y) != 0 { -d } else { d };
+            let wind: i32 = row.iter().filter(|c| x < c.0).map(|c| c.1).sum();
+            let signed = if wind != 0 { -d } else { d };
             sdf.data[py * GLYPH_SDF_SIZE + px] = signed as f32;
         }
     }
     Ok(sdf)
+}
+
+/// The crossings of the ray toward +x at height `y`: `(x, +1 up / −1 down)` for each edge
+/// [`winding`] counts there, with the same test and the same arithmetic, so the winding number at
+/// `(x, y)` is the sum of the signs of the crossings right of `x` (an integer sum, so in any order)
+fn row_crossings(segs: &[Seg], y: f64, out: &mut Vec<(f64, i32)>) {
+    out.clear();
+    for s in segs {
+        let up = s.ay <= y && s.by > y;
+        let down = s.by <= y && s.ay > y;
+        if up || down {
+            let t = (y - s.ay) / (s.by - s.ay);
+            let xc = s.ax + (s.bx - s.ax) * t;
+            out.push((xc, if up { 1 } else { -1 }));
+        }
+    }
+}
+
+/// The unit roundoff of `f64` (2^-53)
+const U: f64 = f64::EPSILON / 2.0;
+
+/// Cells per side of [`PieceGrid`]
+const GRID: usize = 16;
+
+/// The boundary pieces bucketed by the cells their bounding boxes touch, for a nearest-piece
+/// search that visits cells in rings around the sample and stops when no farther ring can hold a
+/// nearer piece
+struct PieceGrid {
+    x0: f64,
+    y0: f64,
+    cw: f64,
+    ch: f64,
+    /// pieces per cell, row-major
+    cells: Vec<Vec<u32>>,
+    /// bounding box of each piece: (min x, min y, max x, max y)
+    boxes: Vec<[f64; 4]>,
+    /// `E` of the skip test in [`Self::nearest`]: `8 u M`, `M` the largest coordinate magnitude
+    /// of any piece or sample (at least 1: the samples lie in the tile, within 1 em of 0)
+    slack: f64,
+}
+
+impl PieceGrid {
+    fn new(pieces: &[Seg]) -> Self {
+        let boxes: Vec<[f64; 4]> = pieces
+            .iter()
+            .map(|s| {
+                [
+                    law_min_f64(s.ax, s.bx),
+                    law_min_f64(s.ay, s.by),
+                    law_max_f64(s.ax, s.bx),
+                    law_max_f64(s.ay, s.by),
+                ]
+            })
+            .collect();
+        let x0 = boxes.iter().map(|b| b[0]).fold(f64::INFINITY, law_min_f64);
+        let y0 = boxes.iter().map(|b| b[1]).fold(f64::INFINITY, law_min_f64);
+        let x1 = boxes
+            .iter()
+            .map(|b| b[2])
+            .fold(f64::NEG_INFINITY, law_max_f64);
+        let y1 = boxes
+            .iter()
+            .map(|b| b[3])
+            .fold(f64::NEG_INFINITY, law_max_f64);
+        // a flat extent still gets cells of positive size (all pieces then share a row / column)
+        let cw = if x1 > x0 {
+            (x1 - x0) / GRID as f64
+        } else {
+            1.0
+        };
+        let ch = if y1 > y0 {
+            (y1 - y0) / GRID as f64
+        } else {
+            1.0
+        };
+        let m = boxes
+            .iter()
+            .flat_map(|b| b.iter())
+            .fold(1.0f64, |m, v| law_max_f64(m, v.abs()));
+        let mut g = Self {
+            x0,
+            y0,
+            cw,
+            ch,
+            slack: 8.0 * U * m,
+            cells: alloc::vec![Vec::new(); GRID * GRID],
+            boxes,
+        };
+        for i in 0..pieces.len() {
+            let b = g.boxes[i];
+            // the cells of the box's corners, each computed with rounding (so one off at most near
+            // a cell edge: [`Self::nearest`] gives up a cell for that)
+            let (cx0, cy0) = g.cell(b[0], b[1]);
+            let (cx1, cy1) = g.cell(b[2], b[3]);
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    g.cells[cy * GRID + cx].push(i as u32);
+                }
+            }
+        }
+        g
+    }
+
+    /// The cell holding `(x, y)`, clamped into the grid
+    fn cell(&self, x: f64, y: f64) -> (usize, usize) {
+        // negative and NaN clamp to 0, and for v ≥ 0 truncation is the floor
+        let ix = (x - self.x0) / self.cw;
+        let iy = (y - self.y0) / self.ch;
+        let clamp = |v: f64| {
+            if v.is_nan() || v < 0.0 {
+                0
+            } else if v >= (GRID - 1) as f64 {
+                GRID - 1
+            } else {
+                v as usize
+            }
+        };
+        (clamp(ix), clamp(iy))
+    }
+
+    /// The least squared distance from `(x, y)` to any of `pieces`, the same value the full
+    /// `law_min` fold over all pieces gives, and the index of a piece that has it; `start` (the
+    /// previous sample's nearest piece) seeds the search
+    ///
+    /// A piece is skipped only when its computed `dist2` provably exceeds the best value so far,
+    /// so the minimum over the pieces visited is the minimum over all of them, bit for bit. The
+    /// bound, with `u = 2^-53` and `M` the largest coordinate magnitude (`slack = E = 8 u M`):
+    /// - `dist2` measures from the sample to the point `ax + dx t` with `t` in `[0, 1]`; `dx = bx -
+    ///   ax` and `dx t` each round by at most `2 u M` (`|bx - ax|` can reach `2 M` when the piece
+    ///   straddles 0) and the add by `u M`, so that point lies within `5 u M` of the piece's
+    ///   bounding box on each axis; the box gap computed here (`b0 - x` etc.) is within `2 u M` of
+    ///   the exact one, so the computed `|qx| ≥ (gap_x - 7 u M)(1 - u)`, likewise for y, and
+    ///   `7 u M ≤ E`.
+    /// - The squares and their sum lose at most a factor `(1 - u)^2` more, so the computed
+    ///   `dist2 ≥ ((gap_x - E)₊² + (gap_y - E)₊²)(1 - u)^4`; computing that sum `S` here (the
+    ///   subtraction of `E`, the squares, the sum) gains at most `(1 + u)^4`, and `best · grow`
+    ///   itself rounds down by at most `(1 - u)`.
+    /// - Hence `S > fl(best (1 + 16 u))` implies `dist2 ≥ best (1 + 16 u)(1 - u)^5 / (1 + u)^4`,
+    ///   which is about `best (1 + 7 u)`, so `dist2 > best`.
+    ///
+    /// The rings use the same bound with the gap `(r - 3) step (1 - 4 u) - E`: every point of a
+    /// cell `r` rings out is at least `r - 1` cells from every point of the centre cell (the
+    /// sample is no nearer than its projection into the grid, which is in the centre cell); a cell
+    /// index computed with rounding is at most one off, which is given up once for the sample's
+    /// cell and once for the cells a piece is registered in; and `step = min(cw, ch)` is computed
+    /// within `2 u`. A piece whose box spans several cells is measured once per sample (`seen`).
+    fn nearest(
+        &self,
+        pieces: &[Seg],
+        x: f64,
+        y: f64,
+        start: usize,
+        seen: &mut [u32],
+        stamp: u32,
+    ) -> (f64, usize) {
+        let mut best = dist2(&pieces[start], x, y);
+        seen[start] = stamp;
+        let mut at = start;
+        let (cx, cy) = self.cell(x, y);
+        let step = law_min_f64(self.cw, self.ch) * (1.0 - 4.0 * U);
+        let e = self.slack;
+        let grow = 1.0 + 16.0 * U;
+        for r in 0..GRID {
+            if r >= 3 {
+                let gap = (r - 3) as f64 * step - e;
+                if gap > 0.0 && gap * gap > best * grow {
+                    break;
+                }
+            }
+            let (rx0, rx1) = (cx.saturating_sub(r), (cx + r).min(GRID - 1));
+            let (ry0, ry1) = (cy.saturating_sub(r), (cy + r).min(GRID - 1));
+            for gy in ry0..=ry1 {
+                for gx in rx0..=rx1 {
+                    // only the ring itself: the inner cells were visited at smaller r
+                    if gx.abs_diff(cx) != r && gy.abs_diff(cy) != r {
+                        continue;
+                    }
+                    for &i in &self.cells[gy * GRID + gx] {
+                        let i = i as usize;
+                        if seen[i] == stamp {
+                            continue;
+                        }
+                        seen[i] = stamp;
+                        let b = self.boxes[i];
+                        let gx2 = law_max_f64(law_max_f64(b[0] - x, x - b[2]) - e, 0.0);
+                        let gy2 = law_max_f64(law_max_f64(b[1] - y, y - b[3]) - e, 0.0);
+                        if gx2 * gx2 + gy2 * gy2 > best * grow {
+                            continue;
+                        }
+                        let d = dist2(&pieces[i], x, y);
+                        if d < best {
+                            at = i;
+                        }
+                        best = crate::law_float::law_min_f64(best, d);
+                    }
+                }
+            }
+        }
+        (best, at)
+    }
 }
 
 /// Refuse what cannot be rasterised correctly or in bounded time
@@ -344,4 +551,182 @@ fn boundary_pieces(segs: &[Seg]) -> Result<Vec<Seg>, RasterizeError> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// the field as the plain definition computes it: every boundary piece for the distance and
+    /// every edge for the winding number, at every sample (what [`rasterize`] did before it searched)
+    fn rasterize_every_piece(glyph: &OutlineGlyph) -> GlyphSdf {
+        let mut sdf = GlyphSdf::empty();
+        let segs = segments(glyph);
+        let boundary = boundary_pieces(&segs).unwrap();
+        if boundary.is_empty() {
+            return sdf;
+        }
+        let n = GLYPH_SDF_SIZE as f64;
+        let left = f64::from(TILE_EM_LEFT);
+        let bottom = f64::from(TILE_EM_BOTTOM);
+        let w = f64::from(TILE_EM_RIGHT) - left;
+        let h = f64::from(TILE_EM_TOP) - bottom;
+        for py in 0..GLYPH_SDF_SIZE {
+            let y = bottom + (py as f64 + 0.5) / n * h;
+            for px in 0..GLYPH_SDF_SIZE {
+                let x = left + (px as f64 + 0.5) / n * w;
+                let d2 = boundary
+                    .iter()
+                    .map(|s| dist2(s, x, y))
+                    .fold(f64::INFINITY, crate::law_float::law_min_f64);
+                let d = alice_det_math::ops::sqrt64(d2);
+                let signed = if winding(&segs, x, y) != 0 { -d } else { d };
+                sdf.data[py * GLYPH_SDF_SIZE + px] = signed as f32;
+            }
+        }
+        sdf
+    }
+
+    fn assert_same(glyph: &OutlineGlyph, what: &str) {
+        let fast = rasterize(glyph).unwrap();
+        let every = rasterize_every_piece(glyph);
+        for (i, (a, b)) in fast.data.iter().zip(&every.data).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{what}: sample {i}: {a} vs {b}");
+        }
+    }
+
+    fn glyph(contours: Vec<Vec<[f32; 2]>>) -> OutlineGlyph {
+        OutlineGlyph {
+            codepoint: 'x',
+            contours,
+            advance: 1.0,
+        }
+    }
+
+    /// a deterministic sequence in [0, 1) (no dependency on a random crate)
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+    }
+
+    #[test]
+    fn the_searched_field_is_bit_identical_to_the_every_piece_field() {
+        // shapes: a square, a square with a hole, two overlapping squares (pieces inside the
+        // filled region are not boundary), a thin sliver, a shape far outside the tile, a single
+        // vertical line pair (a flat grid extent in x), and many random polygons
+        let sq =
+            |x0: f32, y0: f32, s: f32| vec![[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]];
+        let mut cases: Vec<(&str, OutlineGlyph)> = vec![
+            ("square", glyph(vec![sq(0.2, 0.1, 0.5)])),
+            (
+                "hole",
+                glyph(vec![
+                    sq(0.1, 0.0, 0.8),
+                    sq(0.3, 0.2, 0.4).into_iter().rev().collect(),
+                ]),
+            ),
+            (
+                "overlap",
+                glyph(vec![sq(0.1, 0.0, 0.5), sq(0.35, 0.25, 0.5)]),
+            ),
+            (
+                "sliver",
+                glyph(vec![vec![
+                    [0.1, 0.30],
+                    [0.9, 0.30],
+                    [0.9, 0.3001],
+                    [0.1, 0.3001],
+                ]]),
+            ),
+            ("far", glyph(vec![sq(5.0, 7.0, 0.5)])),
+            (
+                "flat x",
+                glyph(vec![vec![[0.5, -0.1], [0.5, 0.8], [0.5, 0.3]]]),
+            ),
+        ];
+        let mut r = Lcg(0x5EED);
+        for k in 0..40 {
+            let contours = (0..1 + k % 3)
+                .map(|_| {
+                    let n = 3 + (r.next() * 12.0) as usize;
+                    (0..n)
+                        .map(|_| [r.next() * 1.4 - 0.2, r.next() * 1.4 - 0.4])
+                        .collect()
+                })
+                .collect();
+            cases.push(("random", glyph(contours)));
+        }
+        for (what, g) in &cases {
+            assert_same(g, what);
+        }
+    }
+
+    /// two pieces whose distances to a sample differ by 1e-12 em (far below any fixed margin one
+    /// might pick), the farther one in the sample's own cell (where the search starts), the nearer
+    /// one several cells away: the search must still return the nearer one's value
+    #[test]
+    fn a_planted_near_tie_picks_the_nearer_piece() {
+        let seg = |ax, ay, bx, by| Seg { ax, ay, bx, by };
+        let far = seg(0.10, 0.30 + 1e-12, 0.15, 0.30 + 1e-12);
+        let near = seg(0.90, 0.30, 0.95, 0.30);
+        // two tiny pieces at opposite corners only stretch the grid (both are farther than 0.7 em
+        // from the sample, the planted pair about 0.425 em)
+        let pieces = vec![
+            far,
+            near,
+            seg(-0.2, -0.2, -0.19, -0.2),
+            seg(1.0, 0.9, 1.0, 0.89),
+        ];
+        // equidistant in x from the planted pair, below them: the far one is the seed
+        let (x, y) = (0.525, 0.10);
+        let all: Vec<f64> = pieces.iter().map(|s| dist2(s, x, y)).collect();
+        assert!(
+            all[1] < all[0] && all[0] - all[1] < 1e-9,
+            "planted: {all:?}"
+        );
+        assert!(
+            all[2] > all[0] && all[3] > all[0],
+            "the stretch pieces must be farther: {all:?}"
+        );
+        let g = PieceGrid::new(&pieces);
+        let (fx, _) = g.cell(far.ax, far.ay);
+        let (nx, _) = g.cell(near.ax, near.ay);
+        assert!(
+            nx.abs_diff(fx) >= 4,
+            "the pair must be cells apart: {fx} vs {nx}"
+        );
+        let mut seen = vec![u32::MAX; pieces.len()];
+        let (got, at) = g.nearest(&pieces, x, y, 0, &mut seen, 0);
+        assert_eq!(at, 1, "the nearer piece");
+        assert_eq!(got.to_bits(), all[1].to_bits());
+    }
+
+    #[cfg(all(feature = "sfnt", feature = "std"))]
+    #[test]
+    fn the_searched_field_is_bit_identical_on_the_letter_page() {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tools/real-font-join/fixtures/"
+        );
+        let font = std::fs::read(alloc::format!("{dir}letter-subset.ttf")).unwrap();
+        let text = std::fs::read_to_string(alloc::format!("{dir}letter.txt")).unwrap();
+        let g = crate::outline::sfnt::SfntGlyphs::parse(&font).unwrap();
+        let mut seen = alloc::collections::BTreeSet::new();
+        let mut n = 0;
+        for ch in text
+            .chars()
+            .filter(|c| !c.is_whitespace() && seen.insert(*c))
+        {
+            assert_same(&g.outline(ch).unwrap(), &alloc::format!("{ch:?}"));
+            n += 1;
+        }
+        assert_eq!(n, 76, "the letter page's distinct glyphs");
+    }
 }
