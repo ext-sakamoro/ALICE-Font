@@ -45,7 +45,8 @@ pub const TTF_PARSER_BASELINE: &str =
 
 /// The new reference on the system fonts above (2026-12-09, a local run, not pinned): 0 differences;
 /// zero-length lines 36,290 (alice-sfnt) / 8,656 (reference), degenerate contours 26,579 / 26,711, glyf
-/// cubic 0, faces without head / maxp 1 (a bitmap-only font with bhed). alice-sfnt writes the closing line
+/// cubic 0, glyphs both refuse 0, glyphs alice-sfnt refuses that the reference draws as nothing 0, faces
+/// without head / maxp 1 (a bitmap-only font with bhed). alice-sfnt writes the closing line
 /// of a contour that ends on its start point; it leaves out the one-point contours the reference counts.
 /// Not exercised by any font here: point-anchored components and SCALED_COMPONENT_OFFSET (0 of 2,126,426
 /// components); the reference applies both per the spec.
@@ -66,6 +67,10 @@ struct Counts {
     degenerate_ref: usize,
     /// glyf glyphs with the cubic flag: the reference here does not build them (skipped, counted)
     ref_glyf_cubic: usize,
+    /// glyphs both sides refuse (alice-sfnt an error, the reference unreadable)
+    both_refuse: usize,
+    /// glyphs alice-sfnt refuses that the reference draws as nothing (no contour after canonical)
+    ours_err_ref_empty: usize,
     /// faces the reference cannot open
     ref_cannot_open: usize,
     /// faces without head or maxp (both readers refuse them)
@@ -83,6 +88,8 @@ const COMMITTED: Counts = Counts {
     degenerate_ours: 0,
     degenerate_ref: 0,
     ref_glyf_cubic: 0,
+    both_refuse: 0,
+    ours_err_ref_empty: 0,
     ref_cannot_open: 0,
     no_head_or_maxp: 0,
 };
@@ -571,7 +578,9 @@ fn compare_face(name: &str, data: &[u8], index: u32, t: &mut Tally) {
             (Err(e), _) if e.kind == ErrorKind::Unsupported => t.n.unsupported += 1,
             (_, Err(RefSkip::Cubic)) => t.n.ref_glyf_cubic += 1,
             (Err(e), Ok(r)) => {
-                if !canonical(r).0.is_empty() {
+                if canonical(r).0.is_empty() {
+                    t.n.ours_err_ref_empty += 1;
+                } else {
                     note(
                         t,
                         format!(
@@ -586,7 +595,7 @@ fn compare_face(name: &str, data: &[u8], index: u32, t: &mut Tally) {
                     format!("{name}#{index} glyph {gid}: alice-sfnt drew it, the reference: {why}"),
                 );
             }
-            (Err(_), Err(_)) => {}
+            (Err(_), Err(_)) => t.n.both_refuse += 1,
             (Ok(_), Ok(r)) => {
                 let (a, la, da) = canonical(pen.done());
                 let (b, lb, db) = canonical(r);

@@ -247,7 +247,7 @@ fn lookup(map: &Map<'_>, cp: u32, probes: &mut u32) -> Result<Option<u16>> {
             let Ok(cp) = u16::try_from(cp) else {
                 return Ok(None);
             };
-            // the segment whose range holds cp: ttf-parser's search over endCode (segments are in endCode order)
+            // the segment whose range holds cp: a binary search over endCode (the spec keeps segments in endCode order)
             let (mut lo, mut hi) = (0usize, seg_count);
             let mut found = None;
             while hi > lo {
@@ -412,7 +412,7 @@ mod tests {
         out
     }
 
-    /// the input that reached ttf-parser's debug_assert: a format 10 count far past the data
+    /// a format 10 count far past the data (an input that has crashed other readers)
     #[test]
     fn a_format_10_count_past_the_data_is_an_error() {
         let mut sub = Vec::new();

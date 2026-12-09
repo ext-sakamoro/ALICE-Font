@@ -10,7 +10,7 @@ use crate::reader::{slice, Reader};
 use crate::OutlineSink;
 use alloc::vec::Vec;
 
-/// How deep composite glyphs may nest (the spec sets no bound; this is the same as ttf-parser's).
+/// How deep composite glyphs may nest (the spec sets no bound; 32 is far past any real font's nesting).
 pub const MAX_DEPTH: u8 = 32;
 /// How many component visits plus points one outline may take, counted before they are drawn.
 pub const MAX_GLYF_WORK: u32 = 1 << 20;
@@ -52,7 +52,7 @@ impl Transform {
             && self.f == 0.0
     }
 
-    /// `self` applied after `inner` (the same composition as ttf-parser's `Transform::combine`)
+    /// `self` applied after `inner`: the component's affine (2×2 plus offset) composed with its parent's
     fn then(self, inner: Transform) -> Transform {
         let (t1, t2) = (self, inner);
         Transform {
@@ -89,7 +89,7 @@ struct Builder<'s> {
 }
 
 fn mid(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
-    // the same as ttf-parser's lerp(a, b, 0.5)
+    // the implied on-curve point between two off-curve points (glyf spec), as a + (b - a) / 2
     (a.0 + 0.5 * (b.0 - a.0), a.1 + 0.5 * (b.1 - a.1))
 }
 
@@ -260,7 +260,7 @@ fn simple(body: &[u8], contours: u16, b: &mut Builder<'_>) -> Result<()> {
     }
     let total = u32::from(*end_points.last().ok_or(malformed("glyf simple glyph"))?) + 1;
     b.spend(total)?;
-    // a glyph of a single point has no outline (the same rule as ttf-parser)
+    // a glyph of a single point encloses no area, so it has no outline
     if total == 1 {
         return Ok(());
     }
@@ -358,7 +358,7 @@ fn composite(
                 t.f = f32::from(r.i8()?);
             }
         } else {
-            // point-matching arguments: read and not applied (as ttf-parser does)
+            // point-matching arguments (ARGS_ARE_XY_VALUES clear): read, not applied yet; the offset stays 0
             r.skip(if flags & 0x0001 != 0 { 4 } else { 2 })?;
         }
         if flags & 0x0080 != 0 {
@@ -373,7 +373,7 @@ fn composite(
             t.a = f2dot14(&mut r)?;
             t.d = t.a;
         }
-        // a component that names a glyph outside the font is an error (ttf-parser skips it)
+        // a component that names a glyph outside the font is an error (the glyph is malformed)
         b.spend(1)?;
         g.draw(child, ts.then(t), depth + 1, b)?;
         if flags & 0x0020 == 0 {
