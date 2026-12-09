@@ -1,4 +1,4 @@
-// usage: node drive.mjs <main|background> <cpu throttle rate> [browser]  -> one JSON line, exit 1 unless the
+// usage: node drive.mjs <main|background> <cpu throttle rate> [browser]  (or REAL_FONT_JOIN_BROWSER)  -> one JSON line, exit 1 unless the
 // build passed and gave LETTER_CHECKSUM (src/lib.rs); run ./build_web.sh first. `background` runs the build
 // off the page's main thread; CDP's CPU throttling applies to pages only, so that run takes rate 1 only
 import { createServer } from 'node:http'; import { spawn } from 'node:child_process';
@@ -12,7 +12,9 @@ const EXPECT = Number(readFileSync(join(ROOT, 'src/lib.rs'), 'utf8').match(/LETT
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 const server = createServer((q, s) => { const p = new URL(q.url, 'http://x').pathname; const f = p.startsWith('/fixtures/') ? join(ROOT, p) : join(ROOT, 'web', p); if (!existsSync(f)) { s.writeHead(404); s.end(); return; } s.writeHead(200, { 'content-type': MIME[extname(f)] ?? 'application/octet-stream', 'cache-control': 'no-store' }); s.end(readFileSync(f)); });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const BROWSER = process.argv[4] ?? join(homedir(), 'Library/Caches/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell');
+// the browser: the argument, else REAL_FONT_JOIN_BROWSER, else a playwright headless shell (mac arm64 cache)
+const BROWSER = process.argv[4] ?? process.env.REAL_FONT_JOIN_BROWSER ?? join(homedir(), 'Library/Caches/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell');
+if (!existsSync(BROWSER)) { console.error(`no browser at ${BROWSER} (pass it as the 3rd argument or REAL_FONT_JOIN_BROWSER)`); process.exit(2); }
 const profile = mkdtempSync(join(tmpdir(), 'real-font-join-'));
 const child = spawn(BROWSER, ['--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 process.on('exit', () => { try { child.kill('SIGKILL'); } catch {} try { rmSync(profile, { recursive: true, force: true }); } catch {} });
