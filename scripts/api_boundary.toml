@@ -1,4 +1,4 @@
-features = "std,ffi,serde"
+features = "std,ffi,serde,sfnt"
 
 # ALICE-Law G7 / G8: every public boundary item, enumerated from rustdoc JSON, and its decision.
 # handshake = the reader checks the producer's identifier; local = no stamped Law value crosses.
@@ -79,6 +79,10 @@ features = "std,ffi,serde"
 "fn::SdfAtlasMulti::lookup" = "local: font geometry, text layout or a table lookup computed for the caller from parameters, not a Law value decoded from another producer"
 "fn::SdfAtlasMulti::peek" = "local: font geometry, text layout or a table lookup computed for the caller from parameters, not a Law value decoded from another producer"
 "fn::SdfAtlasMulti::preload" = "local: font geometry, text layout or a table lookup computed for the caller from parameters, not a Law value decoded from another producer"
+"fn::SfntGlyphs::glyph" = "local: reads a font file the caller supplies (TrueType / OpenType outlines) and builds glyph geometry from it; no stamped Law value from another producer is decoded"
+"fn::SfntGlyphs::has" = "local: reads a font file the caller supplies (TrueType / OpenType outlines) and builds glyph geometry from it; no stamped Law value from another producer is decoded"
+"fn::SfntGlyphs::outline" = "local: reads a font file the caller supplies (TrueType / OpenType outlines) and builds glyph geometry from it; no stamped Law value from another producer is decoded"
+"fn::SfntGlyphs::parse" = "local: reads a font file the caller supplies (TrueType / OpenType outlines) and builds glyph geometry from it; no stamped Law value from another producer is decoded"
 "fn::SkeletonGlyph::from_skeleton" = "local: font geometry, text layout or a table lookup computed for the caller from parameters, not a Law value decoded from another producer"
 "fn::StampedEnvelope::open" = "handshake: serde_envelope_round_trips_and_rejects_tampering"
 "fn::StampedEnvelope::seal" = "local: std140 UBO bytes, or the stamp this build produces over its own geometry; a reader checks the cross-boundary stamped form (law_stamp), nothing from another producer is decoded here"

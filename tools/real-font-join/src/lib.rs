@@ -1,80 +1,19 @@
 //! One page of text built on the device from a per-page outline subset
 //!
 //! [`subset`] cuts the page's glyphs out of a TrueType font (done once, where the page is made);
-//! [`build_page`] is what the device runs: parse the subset with alice-sfnt, flatten each outline
-//! (8 steps per curve) and build its glyph field with `alice_font::outline::rasterize`, each distinct
+//! [`build_page`] is what the device runs: `alice_font::outline::sfnt::SfntGlyphs` parses the subset, flattens each outline
+//! (8 steps per curve) and builds its glyph field with `alice_font::outline::rasterize`, each distinct
 //! char once, in order of appearance. The same code is exported to wasm (`build_page_wasm`) so the
 //! browser run (`web/`, `drive.mjs`) and the native test must give one checksum.
 
 pub mod subset;
 pub use subset::{subset, verify_subset};
 
-use alice_font::outline::{rasterize, OutlineGlyph};
-use alice_sfnt::{Font, OutlineSink};
-
-/// Steps per curve when flattening (4 doubles the worst distance error, 16 does not improve it)
-pub const FLATTEN_STEPS: usize = 8;
+use alice_font::outline::sfnt::SfntGlyphs;
 
 /// Checksum of the committed letter page (`fixtures/letter.txt` from `fixtures/letter-subset.ttf`),
 /// the same natively and on a page's main thread in the browser
 pub const LETTER_CHECKSUM: u64 = 718_794_785;
-
-struct Flat {
-    c: Vec<Vec<[f32; 2]>>,
-    cur: Vec<[f32; 2]>,
-    s: f32,
-    p: [f32; 2],
-}
-impl OutlineSink for Flat {
-    fn move_to(&mut self, x: f32, y: f32) {
-        if !self.cur.is_empty() {
-            self.c.push(std::mem::take(&mut self.cur));
-        }
-        self.p = [x * self.s, y * self.s];
-        self.cur.push(self.p);
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.p = [x * self.s, y * self.s];
-        self.cur.push(self.p);
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (a, b, c) = (self.p, [x1 * self.s, y1 * self.s], [x * self.s, y * self.s]);
-        for i in 1..=FLATTEN_STEPS {
-            let t = i as f32 / FLATTEN_STEPS as f32;
-            let u = 1.0 - t;
-            self.cur.push([
-                u * u * a[0] + 2.0 * u * t * b[0] + t * t * c[0],
-                u * u * a[1] + 2.0 * u * t * b[1] + t * t * c[1],
-            ]);
-        }
-        self.p = c;
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (a, b, c, d) = (
-            self.p,
-            [x1 * self.s, y1 * self.s],
-            [x2 * self.s, y2 * self.s],
-            [x * self.s, y * self.s],
-        );
-        for i in 1..=FLATTEN_STEPS {
-            let t = i as f32 / FLATTEN_STEPS as f32;
-            let u = 1.0 - t;
-            let f = |k: usize| {
-                u * u * u * a[k]
-                    + 3.0 * u * u * t * b[k]
-                    + 3.0 * u * t * t * c[k]
-                    + t * t * t * d[k]
-            };
-            self.cur.push([f(0), f(1)]);
-        }
-        self.p = d;
-    }
-    fn close(&mut self) {
-        if !self.cur.is_empty() {
-            self.c.push(std::mem::take(&mut self.cur));
-        }
-    }
-}
 
 /// What [`build_page`] measured and built
 #[derive(Debug, Clone, PartialEq)]
@@ -104,8 +43,7 @@ pub fn build_page(
     mut clock: impl FnMut() -> f64,
 ) -> Result<PageBuild, String> {
     let t0 = clock();
-    let f = Font::parse(font, 0).map_err(|e| format!("parse: {e:?}"))?;
-    let upem = f32::from(f.units_per_em());
+    let f = SfntGlyphs::parse(font).map_err(|e| e.to_string())?;
     let parse_ms = clock() - t0;
     let (mut first, mut n, mut inside, mut sum, mut min_em) = (f64::NAN, 0u32, 0u64, 0u64, 0f32);
     let mut seen = std::collections::BTreeSet::new();
@@ -113,26 +51,7 @@ pub fn build_page(
         .chars()
         .filter(|c| !c.is_whitespace() && seen.insert(*c))
     {
-        let gid = f
-            .glyph_index(ch as u32)
-            .map_err(|e| format!("{ch}: {e:?}"))?
-            .ok_or_else(|| format!("{ch:?}: not in the font"))?;
-        let mut fl = Flat {
-            c: vec![],
-            cur: vec![],
-            s: 1.0 / upem,
-            p: [0.0; 2],
-        };
-        f.outline(gid, &mut fl)
-            .map_err(|e| format!("{ch}: {e:?}"))?;
-        fl.close();
-        let advance = f32::from(f.advance(gid).map_err(|e| format!("{ch}: {e:?}"))?) / upem;
-        let g = OutlineGlyph {
-            codepoint: ch,
-            contours: fl.c,
-            advance,
-        };
-        let s = rasterize(&g).map_err(|e| format!("{ch:?}: raster {e:?}"))?;
+        let s = f.glyph(ch).map_err(|e| e.to_string())?;
         if first.is_nan() {
             first = clock() - t0;
         }
@@ -199,6 +118,7 @@ mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alice_sfnt::Font;
     use crate::subset::{drop_last_contour, subset_with};
 
     const QUAD: &[u8] = include_bytes!("../../../crates/alice-sfnt/tests/fonts/quad.ttf");

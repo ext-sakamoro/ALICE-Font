@@ -14,7 +14,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-Dwarnings"
   # full native feature set (pyo3 / sdf を除く、test / clippy / doc で共用)
-  NATIVE_FEATURES: "std,ffi,serde"
+  NATIVE_FEATURES: "std,ffi,serde,sfnt"
 
 jobs:
   fmt:
