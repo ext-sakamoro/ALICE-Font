@@ -457,18 +457,19 @@ mod tests {
 
     #[test]
     fn off_curve_points_make_implied_on_curve_midpoints() {
-        // on, off, off, on: the two off points imply an on point between them
+        // on, off, off, on: the two off points imply an on point between them (their y differ, so a
+        // midpoint wrong in y shows)
         let pts = [
             (0, 0, true),
             (0, 100, false),
-            (100, 100, false),
+            (100, 200, false),
             (100, 0, true),
         ];
         let (loca, glyf) = font_of(&[glyph_simple(&pts, &[3])]);
         let g = Glyf::new(&loca, true, &glyf, 1).unwrap();
         let mut log = Log::default();
         g.outline(0, &mut log).unwrap();
-        assert_eq!(log.0, "M0,0 Q0,100,50,100 Q100,100,100,0 L0,0 Z ");
+        assert_eq!(log.0, "M0,0 Q0,100,50,150 Q100,200,100,0 L0,0 Z ");
     }
 
     #[test]
