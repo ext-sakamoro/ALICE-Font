@@ -28,6 +28,9 @@ serde = ["dep:serde", "std"]
 # alice_sdf::Sdf2dNode に変換する parametric adapter (Bezier variant 経由の law-only path)
 # alice-sdf の font feature (marker) と対称、ALICE-SDF の main branch (git) から取る
 sdf = ["dep:alice-sdf", "std"]
+# `sfnt` — glyph fields from a TrueType / OpenType file: alice_font::outline::sfnt::SfntGlyphs reads the font
+# with the workspace's alice-sfnt and builds each char's field with outline::rasterize
+sfnt = ["dep:alice-sfnt"]
 
 [workspace]
 members = [".", "crates/alice-sfnt"]
@@ -45,6 +48,7 @@ alice-det-math = { git = "https://github.com/ext-sakamoro/ALICE-DetMath", branch
 # geometry with FONT_SEMANTICS_ID (ALICE-Law G7 / G8). no_std + alloc by default-features-off;
 # takes alice-det-math from the same branch, so cargo resolves one arithmetic across the graph.
 alice-zip = { git = "https://github.com/ext-sakamoro/ALICE-Zip", branch = "main", version = "0.12", default-features = false }
+alice-sfnt = { path = "crates/alice-sfnt", optional = true }
 
 [dev-dependencies]
 serde_json = "1"
