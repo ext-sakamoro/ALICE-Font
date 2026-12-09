@@ -107,6 +107,29 @@ pub const GLYPH_SDF_UNIT: SdfUnit = SdfUnit::Em;
 /// far outside as the glyph and the glyph as empty
 pub const GLYPH_SDF_SPREAD_EM: f32 = 0.125;
 
+// Neutral names for the glyph field contract: the same items under a second name, for a consumer that
+// spells the contract without this crate's internal terms. Each is the original (a type alias or the
+// same value), so the two names can never drift (tests/glyph_field_aliases.rs)
+
+/// [`GlyphSdf`] under the contract's neutral name
+pub type GlyphField = GlyphSdf;
+/// [`SdfSign`] under the contract's neutral name
+pub type GlyphFieldSign = SdfSign;
+/// [`SdfUnit`] under the contract's neutral name
+pub type GlyphFieldUnit = SdfUnit;
+/// [`SdfRowOrder`] under the contract's neutral name
+pub type GlyphFieldRowOrder = SdfRowOrder;
+/// [`GLYPH_SDF_SIZE`] under the contract's neutral name
+pub const GLYPH_FIELD_SIZE: usize = GLYPH_SDF_SIZE;
+/// [`GLYPH_SDF_SIGN`] under the contract's neutral name
+pub const GLYPH_FIELD_SIGN: GlyphFieldSign = GLYPH_SDF_SIGN;
+/// [`GLYPH_SDF_UNIT`] under the contract's neutral name
+pub const GLYPH_FIELD_UNIT: GlyphFieldUnit = GLYPH_SDF_UNIT;
+/// [`GLYPH_SDF_SPREAD_EM`] under the contract's neutral name
+pub const GLYPH_FIELD_SPREAD_EM: f32 = GLYPH_SDF_SPREAD_EM;
+/// [`GLYPH_SDF_ROW0`] under the contract's neutral name
+pub const GLYPH_FIELD_ROW0: GlyphFieldRowOrder = GLYPH_SDF_ROW0;
+
 /// Map a [`GlyphSdf::data`] distance (em, negative inside) to the coverage convention
 /// (0.5 on the contour, 1 at [`GLYPH_SDF_SPREAD_EM`] inside, 0 at the same distance outside)
 ///
