@@ -123,7 +123,7 @@ fn raster_sdf_of_a_star_over_a_box() {
 #[test]
 fn parametric_glyph_sdf() {
     let gen = GlyphGenerator::new(&MetaFontParams::sans_regular());
-    let sdf = gen.generate(b'A');
+    let sdf = gen.generate(b'A').unwrap();
     assert_golden(
         "parametric glyph sdf",
         &sdf_bytes(&sdf),

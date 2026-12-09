@@ -1103,7 +1103,7 @@ mod tests {
     fn test_style_glyph_default() {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'A');
+        let sdf = gen.generate(b'A').unwrap();
         let style = GameTextStyle::default_style();
         let styled = style_glyph(&sdf, &style);
         assert!(styled.advance > 0.0);
@@ -1122,7 +1122,7 @@ mod tests {
     fn test_style_glyph_outlined() {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'O');
+        let sdf = gen.generate(b'O').unwrap();
         let style = GameTextStyle::outlined();
         let styled = style_glyph(&sdf, &style);
         assert!(styled.advance > 0.0);
@@ -1132,7 +1132,7 @@ mod tests {
     fn test_style_glyph_neon() {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'A');
+        let sdf = gen.generate(b'A').unwrap();
         let style = GameTextStyle::neon();
         let styled = style_glyph(&sdf, &style);
         // Neon glow should produce pixels outside the glyph boundary
@@ -1158,7 +1158,7 @@ mod tests {
     fn test_hash_determinism() {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'A');
+        let sdf = gen.generate(b'A').unwrap();
         let style = GameTextStyle::default_style();
         let s1 = style_glyph(&sdf, &style);
         let s2 = style_glyph(&sdf, &style);
@@ -1178,8 +1178,8 @@ mod tests {
     fn test_batch_style() {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
-        let sdf_a = gen.generate(b'A');
-        let sdf_b = gen.generate(b'B');
+        let sdf_a = gen.generate(b'A').unwrap();
+        let sdf_b = gen.generate(b'B').unwrap();
         let style = GameTextStyle::default_style();
         let result = style_glyphs_batch(&[&sdf_a, &sdf_b], &style);
         assert_eq!(result.len(), 2);

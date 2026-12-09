@@ -11,6 +11,41 @@ use crate::param::MetaFontParams;
 use crate::stroke::{PenModel, Point2, Stroke};
 
 pub mod cjk_strokes;
+
+/// Why a public glyph function has no glyph for a character (none of them draws a placeholder
+/// box or returns an empty field instead)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlyphError {
+    /// Outside every block the generators cover
+    Unsupported(char),
+    /// In a covered block (ASCII, kana) but without a skeleton
+    NoGlyph(char),
+    /// A kanji without a skeleton (not registered, or a part is missing)
+    Kanji(kanji::KanjiError),
+}
+
+impl core::fmt::Display for GlyphError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unsupported(c) => write!(
+                f,
+                "{c:?} (U+{:04X}) is outside the covered blocks",
+                *c as u32
+            ),
+            Self::NoGlyph(c) => write!(f, "{c:?} (U+{:04X}) has no glyph", *c as u32),
+            Self::Kanji(e) => e.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for GlyphError {}
+
+impl From<kanji::KanjiError> for GlyphError {
+    fn from(e: kanji::KanjiError) -> Self {
+        Self::Kanji(e)
+    }
+}
 mod digits;
 pub mod dispatcher;
 pub mod helpers;
@@ -179,11 +214,15 @@ impl GlyphGenerator {
         }
     }
 
-    /// Generate SDF for a character
-    #[must_use]
-    pub fn generate(&self, ch: u8) -> GlyphSdf {
-        let skeleton = self.build_skeleton(ch);
-        self.rasterize_sdf(&skeleton)
+    /// Generate SDF for an ASCII byte
+    ///
+    /// [`GlyphError::NoGlyph`] for a byte without a glyph (no placeholder box is drawn)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn generate(&self, ch: u8) -> Result<GlyphSdf, GlyphError> {
+        let skeleton = self
+            .known_skeleton(ch)
+            .ok_or(GlyphError::NoGlyph(char::from(ch)))?;
+        Ok(self.rasterize_sdf(&skeleton))
     }
 
     /// Rasterize a pre-built skeleton into an SDF glyph. This is the entry
@@ -192,12 +231,6 @@ impl GlyphGenerator {
     #[must_use]
     pub fn generate_from_skeleton(&self, skeleton: &GlyphSkeleton) -> GlyphSdf {
         self.rasterize_sdf(skeleton)
-    }
-
-    /// Build stroke skeleton for a character (the placeholder box for a byte without a glyph)
-    fn build_skeleton(&self, ch: u8) -> GlyphSkeleton {
-        self.known_skeleton(ch)
-            .unwrap_or_else(|| self.build_placeholder(ch))
     }
 
     /// The stroke skeleton of an ASCII byte that has a glyph, `None` for the others
@@ -271,7 +304,7 @@ impl GlyphGenerator {
             b'8' => self.build_digit_8(),
             b'9' => self.build_digit_9(),
             // Punctuation and symbols
-            0x21..=0x2F | 0x3A..=0x40 | 0x5B..=0x60 | 0x7B..=0x7E => self.build_punct(ch),
+            0x21..=0x2F | 0x3A..=0x40 | 0x5B..=0x60 | 0x7B..=0x7E => return self.build_punct(ch),
             _ => return None,
         })
     }
@@ -573,21 +606,6 @@ impl GlyphGenerator {
         skel
     }
 
-    fn build_placeholder(&self, _ch: u8) -> GlyphSkeleton {
-        // Simple box placeholder
-        let w = 0.4;
-        let h = self.x_height;
-        let mut skel = GlyphSkeleton::empty();
-        skel.advance = w + 0.08;
-
-        skel.add_stroke(Stroke::line(Point2::new(0.04, 0.0), Point2::new(w, 0.0)));
-        skel.add_stroke(Stroke::line(Point2::new(w, 0.0), Point2::new(w, h)));
-        skel.add_stroke(Stroke::line(Point2::new(w, h), Point2::new(0.04, h)));
-        skel.add_stroke(Stroke::line(Point2::new(0.04, h), Point2::new(0.04, 0.0)));
-
-        skel
-    }
-
     /// Rasterize SDF from stroke skeleton.
     ///
     /// Law (oracle: `tests/analytic_oracle.rs`): each stroke is a chain of
@@ -806,7 +824,7 @@ mod tests {
     fn test_generate_a() {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'A');
+        let sdf = gen.generate(b'A').unwrap();
         assert!(sdf.advance > 0.0);
         // Center should be inside or close to strokes
         let center_val = sdf.sample(0.5, 0.5);
@@ -817,7 +835,7 @@ mod tests {
     fn test_generate_o() {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'O');
+        let sdf = gen.generate(b'O').unwrap();
         assert!(sdf.advance > 0.0);
     }
 
@@ -825,16 +843,15 @@ mod tests {
     fn test_generate_z() {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'Z');
+        let sdf = gen.generate(b'Z').unwrap();
         assert!(sdf.advance > 0.0);
     }
 
     #[test]
-    fn test_generate_placeholder() {
+    fn test_non_printable_is_an_error_not_a_placeholder() {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(0x01); // Non-printable uses placeholder
-        assert!(sdf.advance > 0.0);
+        assert_eq!(gen.generate(0x01).err(), Some(GlyphError::NoGlyph('\u{1}')));
     }
 
     #[test]
@@ -843,8 +860,8 @@ mod tests {
         let bold = MetaFontParams::sans_bold();
         let gen_r = GlyphGenerator::new(&regular);
         let gen_b = GlyphGenerator::new(&bold);
-        let sdf_r = gen_r.generate(b'I');
-        let sdf_b = gen_b.generate(b'I');
+        let sdf_r = gen_r.generate(b'I').unwrap();
+        let sdf_b = gen_b.generate(b'I').unwrap();
         // Bold should have more "inside" pixels (negative SDF)
         let mut count_r = 0;
         let mut count_b = 0;
@@ -876,7 +893,7 @@ mod tests {
     fn test_sdf_is_inside() {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'I');
+        let sdf = gen.generate(b'I').unwrap();
         // Some center region should be inside
         let mut has_inside = false;
         for py in 0..GLYPH_SDF_SIZE {
@@ -895,7 +912,7 @@ mod tests {
     fn test_italic_slant() {
         let params = MetaFontParams::serif_italic();
         let gen = GlyphGenerator::new(&params);
-        let sdf = gen.generate(b'l');
+        let sdf = gen.generate(b'l').unwrap();
         assert!(sdf.advance > 0.0);
     }
 
@@ -904,7 +921,7 @@ mod tests {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
         for ch in 0x21u8..=0x7E {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             assert!(
                 sdf.advance > 0.0,
                 "char 0x{:02X} ({}) should have advance > 0",
@@ -919,7 +936,7 @@ mod tests {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
         for ch in b'A'..=b'Z' {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             assert!(sdf.advance > 0.0, "'{}' advance should be > 0", ch as char);
         }
     }
@@ -929,7 +946,7 @@ mod tests {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
         for ch in b'A'..=b'Z' {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             let inside = sdf.data.iter().filter(|&&v| v < 0.0).count();
             assert!(
                 inside > 0,
@@ -946,8 +963,8 @@ mod tests {
         let gen_r = GlyphGenerator::new(&regular);
         let gen_b = GlyphGenerator::new(&bold);
         for ch in b'A'..=b'Z' {
-            let sdf_r = gen_r.generate(ch);
-            let sdf_b = gen_b.generate(ch);
+            let sdf_r = gen_r.generate(ch).unwrap();
+            let sdf_b = gen_b.generate(ch).unwrap();
             let count_r = sdf_r.data.iter().filter(|&&v| v < 0.0).count();
             let count_b = sdf_b.data.iter().filter(|&&v| v < 0.0).count();
             assert!(
@@ -965,7 +982,7 @@ mod tests {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
         for ch in b'a'..=b'z' {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             assert!(sdf.advance > 0.0, "'{}' advance should be > 0", ch as char);
         }
     }
@@ -974,9 +991,9 @@ mod tests {
     fn test_all_digits_tabular() {
         let params = MetaFontParams::sans_regular();
         let gen = GlyphGenerator::new(&params);
-        let adv0 = gen.generate(b'0').advance;
+        let adv0 = gen.generate(b'0').unwrap().advance;
         for ch in b'1'..=b'9' {
-            let adv = gen.generate(ch).advance;
+            let adv = gen.generate(ch).unwrap().advance;
             assert!(
                 (adv - adv0).abs() < 0.001,
                 "Digit '{}' advance {} != '0' advance {}",
@@ -992,7 +1009,7 @@ mod tests {
         let params = MetaFontParams::sans_bold();
         let gen = GlyphGenerator::new(&params);
         for ch in b'0'..=b'9' {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             let inside = sdf.data.iter().filter(|&&v| v < 0.0).count();
             assert!(
                 inside > 0,
@@ -1010,7 +1027,7 @@ mod tests {
             &[0x21..=0x2F, 0x3A..=0x40, 0x5B..=0x60, 0x7B..=0x7E];
         for range in punct_ranges {
             for ch in range.clone() {
-                let sdf = gen.generate(ch);
+                let sdf = gen.generate(ch).unwrap();
                 assert!(
                     sdf.advance > 0.0,
                     "Punct 0x{:02X} ({}) advance > 0",
@@ -1026,7 +1043,7 @@ mod tests {
         let params = MetaFontParams::serif_italic();
         let gen = GlyphGenerator::new(&params);
         for ch in b'A'..=b'Z' {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             assert!(
                 sdf.advance > 0.0,
                 "Italic '{}' should have advance > 0",
@@ -1034,7 +1051,7 @@ mod tests {
             );
         }
         for ch in b'a'..=b'z' {
-            let sdf = gen.generate(ch);
+            let sdf = gen.generate(ch).unwrap();
             assert!(
                 sdf.advance > 0.0,
                 "Italic '{}' should have advance > 0",

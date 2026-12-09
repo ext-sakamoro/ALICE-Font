@@ -129,6 +129,7 @@ pub unsafe extern "C" fn aa_font_generator_free(ptr: *mut GlyphGenerator) {
 }
 
 /// Generate SDF for a character. Returns heap-allocated pointer. Caller must free with `aa_font_glyph_free`.
+/// Returns null when the byte has no glyph (no placeholder glyph is returned).
 ///
 /// # Safety
 /// `gen` must be a valid pointer from `aa_font_generator_new`.
@@ -138,8 +139,10 @@ pub unsafe extern "C" fn aa_font_generator_generate(
     ch: u8,
 ) -> *mut GlyphSdf {
     let gen = &*gen;
-    let sdf = gen.generate(ch);
-    alloc::boxed::Box::into_raw(alloc::boxed::Box::new(sdf))
+    match gen.generate(ch) {
+        Ok(sdf) => alloc::boxed::Box::into_raw(alloc::boxed::Box::new(sdf)),
+        Err(_) => core::ptr::null_mut(),
+    }
 }
 
 /// Free a glyph SDF.
@@ -386,6 +389,8 @@ mod tests {
         let gen = aa_font_generator_new(&params);
         assert!(!gen.is_null());
         unsafe {
+            // a byte without a glyph gives null, not a placeholder glyph
+            assert!(aa_font_generator_generate(gen, 0x7F).is_null());
             let sdf = aa_font_generator_generate(gen, b'A');
             assert!(!sdf.is_null());
             let adv = aa_font_glyph_advance(sdf);

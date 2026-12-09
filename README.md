@@ -46,11 +46,11 @@ use alice_font::{MetaFontParams, glyph_dispatcher};
 let regular = MetaFontParams::sans_regular();
 
 // A hiragana glyph is composed from parametric strokes, no texture
-let sdf = glyph_dispatcher::generate('あ', &regular);
+let sdf = glyph_dispatcher::generate('あ', &regular).expect("あ has a glyph");
 
 // The same 40 bytes, morphed
 let bolder = MetaFontParams { weight: 0.18, ..regular };
-let sdf_bold = glyph_dispatcher::generate('あ', &bolder);
+let sdf_bold = glyph_dispatcher::generate('あ', &bolder).expect("あ has a glyph");
 ```
 
 For CJK, the same call routes through `cjk::ids_db` +
@@ -129,7 +129,7 @@ path dep のみ (alice-sdf は crates.io 未公開)、`Cargo.toml` で `features
 - **S6.4 infrastructure** — parametric skeleton shader path (v0.7.0-alpha):
   - L0 単独完結 (radicals + IDS → Bezier skeleton → shader)
   - Zero-asset ~76 KB total payload (shader + UBO + HTML)
-  - Content coverage limited (73 / 1,053 KANJI_DB real render、残り placeholder)
+  - Content coverage limited: 311 of the 1,021 grade 1-6 kanji in KANJI_DB draw; the others return `KanjiError::MissingPart` (no placeholder box)
 
 ## License
 

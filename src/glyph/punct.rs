@@ -10,8 +10,9 @@ use super::{GlyphGenerator, GlyphSkeleton};
 use crate::stroke::{Point2, Stroke};
 
 impl GlyphGenerator {
-    pub(crate) fn build_punct(&self, ch: u8) -> GlyphSkeleton {
-        match ch {
+    /// `None` for a byte without a punctuation glyph (no placeholder)
+    pub(crate) fn build_punct(&self, ch: u8) -> Option<GlyphSkeleton> {
+        Some(match ch {
             b'!' => self.build_exclamation(),
             b'"' => self.build_double_quote(),
             b'#' => self.build_hash(),
@@ -44,8 +45,8 @@ impl GlyphGenerator {
             b'|' => self.build_pipe(),
             b'}' => self.build_right_brace(),
             b'~' => self.build_tilde(),
-            _ => self.build_placeholder(ch),
-        }
+            _ => return None,
+        })
     }
 
     fn build_exclamation(&self) -> GlyphSkeleton {

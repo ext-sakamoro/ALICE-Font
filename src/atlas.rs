@@ -13,7 +13,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::glyph::{dispatcher, GlyphGenerator, GlyphSdf, GLYPH_SDF_SIZE};
+use crate::glyph::{dispatcher, GlyphError, GlyphGenerator, GlyphSdf, GLYPH_SDF_SIZE};
 use crate::param::MetaFontParams;
 
 /// Maximum atlas grid dimension (tiles per side) for the legacy single-page
@@ -144,8 +144,10 @@ impl SdfAtlas {
         None
     }
 
-    /// Get or insert a glyph, returns atlas entry
-    pub fn get_or_insert(&mut self, ch: char) -> AtlasEntry {
+    /// Get or insert a glyph, returns atlas entry (`Err` when `ch` has no glyph; nothing is cached
+    /// for it)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn get_or_insert(&mut self, ch: char) -> Result<AtlasEntry, GlyphError> {
         self.clock += 1;
         let clock = self.clock;
 
@@ -153,14 +155,12 @@ impl SdfAtlas {
         for e in self.entries.iter_mut().flatten() {
             if e.codepoint == ch {
                 e.last_used = clock;
-                return *e;
+                return Ok(*e);
             }
         }
 
-        // Generate glyph SDF via the Unicode-aware dispatcher. Non-ASCII
-        // characters get a placeholder SDF until the corresponding script
-        // module is implemented.
-        let sdf = dispatcher::generate(ch, &self.params);
+        // Generate glyph SDF via the Unicode-aware dispatcher (Err: no glyph, no placeholder)
+        let sdf = dispatcher::generate(ch, &self.params)?;
 
         // Find a free slot or evict LRU
         let slot = self.find_slot();
@@ -192,7 +192,7 @@ impl SdfAtlas {
         }
         self.entries[slot] = Some(entry);
 
-        entry
+        Ok(entry)
     }
 
     /// Find a free slot or evict the least-recently-used entry
@@ -233,11 +233,13 @@ impl SdfAtlas {
         }
     }
 
-    /// Batch insert multiple characters
-    pub fn preload(&mut self, chars: &[char]) {
+    /// Batch insert multiple characters (stops at the first character without a glyph)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn preload(&mut self, chars: &[char]) -> Result<(), GlyphError> {
         for &ch in chars {
-            self.get_or_insert(ch);
+            self.get_or_insert(ch)?;
         }
+        Ok(())
     }
 
     /// Get atlas entry without updating LRU (read-only peek)
@@ -427,8 +429,9 @@ impl SdfAtlasMulti {
     }
 
     /// Get an existing entry or insert a new one, evicting an LRU entry if
-    /// every page is full.
-    pub fn get_or_insert(&mut self, ch: char) -> AtlasEntryMulti {
+    /// every page is full. `Err` when `ch` has no glyph (nothing is cached for it).
+    #[allow(clippy::missing_errors_doc)]
+    pub fn get_or_insert(&mut self, ch: char) -> Result<AtlasEntryMulti, GlyphError> {
         self.clock += 1;
         let clock = self.clock;
 
@@ -437,12 +440,12 @@ impl SdfAtlasMulti {
             for entry in page.entries.iter_mut().flatten() {
                 if entry.codepoint == ch {
                     entry.last_used = clock;
-                    return *entry;
+                    return Ok(*entry);
                 }
             }
         }
 
-        let sdf = dispatcher::generate(ch, &self.params);
+        let sdf = dispatcher::generate(ch, &self.params)?;
         let (page_id, slot) = self.find_slot();
         let page = &mut self.pages[page_id];
         let tile_x = slot % page.dim;
@@ -469,14 +472,16 @@ impl SdfAtlasMulti {
             page.occupied += 1;
         }
         page.entries[slot] = Some(entry);
-        entry
+        Ok(entry)
     }
 
-    /// Batch insert.
-    pub fn preload(&mut self, chars: &[char]) {
+    /// Batch insert (stops at the first character without a glyph)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn preload(&mut self, chars: &[char]) -> Result<(), GlyphError> {
         for &ch in chars {
-            self.get_or_insert(ch);
+            self.get_or_insert(ch)?;
         }
+        Ok(())
     }
 
     /// Empty every page.
@@ -558,7 +563,7 @@ mod tests {
     #[test]
     fn test_atlas_insert_and_lookup() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        let entry = atlas.get_or_insert('A');
+        let entry = atlas.get_or_insert('A').unwrap();
         assert_eq!(entry.codepoint, 'A');
         assert!(entry.advance > 0.0);
         assert_eq!(atlas.occupied(), 1);
@@ -572,7 +577,7 @@ mod tests {
     #[test]
     fn test_atlas_uv_coordinates() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        let entry = atlas.get_or_insert('A');
+        let entry = atlas.get_or_insert('A').unwrap();
         // First tile should be at (0,0)
         assert!((entry.uv_x).abs() < 0.001);
         assert!((entry.uv_y).abs() < 0.001);
@@ -582,7 +587,7 @@ mod tests {
     #[test]
     fn test_atlas_multiple_glyphs() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        atlas.preload(&['A', 'B', 'H', 'I']);
+        atlas.preload(&['A', 'B', 'H', 'I']).unwrap();
         assert_eq!(atlas.occupied(), 4);
         assert!(atlas.contains('A'));
         assert!(atlas.contains('B'));
@@ -594,8 +599,8 @@ mod tests {
     #[test]
     fn test_atlas_duplicate_insert() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        atlas.get_or_insert('A');
-        atlas.get_or_insert('A'); // duplicate
+        atlas.get_or_insert('A').unwrap();
+        atlas.get_or_insert('A').unwrap(); // duplicate
         assert_eq!(atlas.occupied(), 1); // should not double-count
     }
 
@@ -606,10 +611,10 @@ mod tests {
         assert_eq!(atlas.capacity(), 4);
 
         // Fill all 4 slots
-        atlas.get_or_insert('A'); // LRU clock 2 (1 for failed lookup, 2 for insert)
-        atlas.get_or_insert('B');
-        atlas.get_or_insert('H');
-        atlas.get_or_insert('I');
+        atlas.get_or_insert('A').unwrap(); // LRU clock 2 (1 for failed lookup, 2 for insert)
+        atlas.get_or_insert('B').unwrap();
+        atlas.get_or_insert('H').unwrap();
+        atlas.get_or_insert('I').unwrap();
         assert_eq!(atlas.occupied(), 4);
 
         // Access 'B', 'H', 'I' to make 'A' the LRU
@@ -618,7 +623,7 @@ mod tests {
         atlas.lookup('I');
 
         // Insert 'T' — should evict 'A' (LRU)
-        atlas.get_or_insert('T');
+        atlas.get_or_insert('T').unwrap();
         assert_eq!(atlas.occupied(), 4);
         assert!(atlas.contains('T'));
         assert!(!atlas.contains('A')); // evicted
@@ -628,7 +633,7 @@ mod tests {
     #[test]
     fn test_atlas_clear() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        atlas.preload(&['A', 'B', 'H']);
+        atlas.preload(&['A', 'B', 'H']).unwrap();
         assert_eq!(atlas.occupied(), 3);
 
         atlas.clear();
@@ -639,7 +644,7 @@ mod tests {
     #[test]
     fn test_atlas_set_params() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        atlas.preload(&['A', 'B']);
+        atlas.preload(&['A', 'B']).unwrap();
         assert_eq!(atlas.occupied(), 2);
 
         // Changing params should clear cache
@@ -650,7 +655,7 @@ mod tests {
     #[test]
     fn test_atlas_sample() {
         let mut atlas = SdfAtlas::new(4, MetaFontParams::sans_regular());
-        atlas.get_or_insert('A');
+        atlas.get_or_insert('A').unwrap();
 
         // Sample within first tile — should have some non-zero values
         let mut has_nonzero = false;
@@ -708,7 +713,7 @@ mod tests {
     #[test]
     fn multi_atlas_insert_ascii() {
         let mut atlas = SdfAtlasMulti::new(1, 4, MetaFontParams::sans_regular());
-        let entry = atlas.get_or_insert('A');
+        let entry = atlas.get_or_insert('A').unwrap();
         assert_eq!(entry.codepoint, 'A');
         assert_eq!(entry.page_id, 0);
         assert!(entry.advance > 0.0);
@@ -718,7 +723,7 @@ mod tests {
     #[test]
     fn multi_atlas_insert_hiragana_placeholder() {
         let mut atlas = SdfAtlasMulti::new(1, 4, MetaFontParams::sans_regular());
-        let entry = atlas.get_or_insert('あ');
+        let entry = atlas.get_or_insert('あ').unwrap();
         assert_eq!(entry.codepoint, 'あ');
         assert!(entry.advance > 0.0);
         assert_eq!(atlas.occupied(), 1);
@@ -729,11 +734,11 @@ mod tests {
         let mut atlas = SdfAtlasMulti::new(2, 2, MetaFontParams::sans_regular()); // 4 + 4 slots
                                                                                   // First 4 chars fill page 0, next 4 fill page 1.
         for c in 'A'..='D' {
-            let e = atlas.get_or_insert(c);
+            let e = atlas.get_or_insert(c).unwrap();
             assert_eq!(e.page_id, 0);
         }
         for c in 'E'..='H' {
-            let e = atlas.get_or_insert(c);
+            let e = atlas.get_or_insert(c).unwrap();
             assert_eq!(e.page_id, 1);
         }
         assert_eq!(atlas.occupied(), 8);
@@ -742,7 +747,7 @@ mod tests {
     #[test]
     fn multi_atlas_lru_across_pages() {
         let mut atlas = SdfAtlasMulti::new(1, 2, MetaFontParams::sans_regular()); // 4 slots
-        atlas.preload(&['A', 'B', 'H', 'I']);
+        atlas.preload(&['A', 'B', 'H', 'I']).unwrap();
         assert_eq!(atlas.occupied(), 4);
 
         // Touch every entry except 'A' so it becomes the global LRU.
@@ -751,7 +756,7 @@ mod tests {
         atlas.lookup('I');
 
         // Inserting 'T' should evict 'A'.
-        atlas.get_or_insert('T');
+        atlas.get_or_insert('T').unwrap();
         assert!(atlas.contains('T'));
         assert!(!atlas.contains('A'));
         assert!(atlas.contains('B'));
@@ -760,15 +765,15 @@ mod tests {
     #[test]
     fn multi_atlas_duplicate_insert() {
         let mut atlas = SdfAtlasMulti::new(1, 4, MetaFontParams::sans_regular());
-        atlas.get_or_insert('A');
-        atlas.get_or_insert('A');
+        atlas.get_or_insert('A').unwrap();
+        atlas.get_or_insert('A').unwrap();
         assert_eq!(atlas.occupied(), 1);
     }
 
     #[test]
     fn multi_atlas_clear() {
         let mut atlas = SdfAtlasMulti::new(2, 2, MetaFontParams::sans_regular());
-        atlas.preload(&['A', 'B', 'H']);
+        atlas.preload(&['A', 'B', 'H']).unwrap();
         assert_eq!(atlas.occupied(), 3);
         atlas.clear();
         assert_eq!(atlas.occupied(), 0);
@@ -778,7 +783,7 @@ mod tests {
     #[test]
     fn multi_atlas_set_params_invalidates() {
         let mut atlas = SdfAtlasMulti::new(1, 4, MetaFontParams::sans_regular());
-        atlas.preload(&['A', 'B']);
+        atlas.preload(&['A', 'B']).unwrap();
         assert_eq!(atlas.occupied(), 2);
         atlas.set_params(MetaFontParams::sans_bold());
         assert_eq!(atlas.occupied(), 0);
@@ -787,7 +792,7 @@ mod tests {
     #[test]
     fn multi_atlas_page_pixels_accessible() {
         let mut atlas = SdfAtlasMulti::new(2, 2, MetaFontParams::sans_regular());
-        atlas.get_or_insert('A');
+        atlas.get_or_insert('A').unwrap();
         let pixels = atlas.page_pixels(0).expect("page 0 should exist");
         let expected = atlas.page_size() * atlas.page_size();
         assert_eq!(pixels.len(), expected);

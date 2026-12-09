@@ -45,11 +45,11 @@ use alice_font::{MetaFontParams, glyph_dispatcher};
 let regular = MetaFontParams::sans_regular();
 
 // hiragana glyph が parametric stroke から合成される、texture 不要
-let sdf = glyph_dispatcher::generate('あ', &regular);
+let sdf = glyph_dispatcher::generate('あ', &regular).expect("あ has a glyph");
 
 // 同じ 40 バイトを morph
 let bolder = MetaFontParams { weight: 0.18, ..regular };
-let sdf_bold = glyph_dispatcher::generate('あ', &bolder);
+let sdf_bold = glyph_dispatcher::generate('あ', &bolder).expect("あ has a glyph");
 ```
 
 CJK では同じ呼び出しが `cjk::ids_db` + `cjk::radicals` +
@@ -107,7 +107,7 @@ CJK では同じ呼び出しが `cjk::ids_db` + `cjk::radicals` +
 - **S6.4 infrastructure** — parametric skeleton shader path (v0.7.0-alpha):
   - L0 単独完結 (radicals + IDS → Bezier skeleton → shader)
   - Zero-asset payload ~76 KB total (shader + UBO + HTML)
-  - Content coverage 部分的 (73 / 1,053 KANJI_DB real render、残り placeholder)
+  - Content coverage 部分的: KANJI_DB の学年 1-6 の 1,021 字のうち 311 字が描ける、残りは `KanjiError::MissingPart` (四角の placeholder は描かない)
 
 ## ライセンス
 

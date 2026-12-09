@@ -12,7 +12,8 @@
 //! Author: Moroya Sakamoto
 
 use crate::glyph::{
-    hiragana, kanji, katakana, GlyphGenerator, GlyphSdf, GlyphSkeleton, IDEOGRAPHIC_SPACE_ADVANCE,
+    hiragana, kanji, katakana, GlyphError, GlyphGenerator, GlyphSdf, GlyphSkeleton,
+    IDEOGRAPHIC_SPACE_ADVANCE,
 };
 use crate::param::MetaFontParams;
 
@@ -29,33 +30,32 @@ pub const KATAKANA_RANGE: (u32, u32) = (0x30A0, 0x30FF);
 pub const CJK_UNIFIED_RANGE: (u32, u32) = (0x4E00, 0x9FFF);
 
 /// Generate the SDF for an arbitrary character, routing by code-point
-/// range to the appropriate parametric generator. Returns an empty
-/// placeholder `GlyphSdf` (with `advance = 0.5`) when the character is
-/// outside any generator's supported range.
-#[must_use]
-pub fn generate(ch: char, params: &MetaFontParams) -> GlyphSdf {
+/// range to the appropriate parametric generator.
+///
+/// `Err` when there is no glyph: [`GlyphError::Unsupported`] outside every covered block,
+/// [`GlyphError::NoGlyph`] / [`GlyphError::Kanji`] inside one. No placeholder (box or empty
+/// field) is ever returned in place of a glyph.
+#[allow(clippy::missing_errors_doc)]
+pub fn generate(ch: char, params: &MetaFontParams) -> Result<GlyphSdf, GlyphError> {
     let cp = ch as u32;
     if ch == '\u{3000}' {
-        GlyphGenerator::new(params)
-            .generate_from_skeleton(&GlyphSkeleton::whitespace(IDEOGRAPHIC_SPACE_ADVANCE))
+        Ok(GlyphGenerator::new(params)
+            .generate_from_skeleton(&GlyphSkeleton::whitespace(IDEOGRAPHIC_SPACE_ADVANCE)))
     } else if in_range(cp, ASCII_RANGE) {
-        let gen = GlyphGenerator::new(params);
-        gen.generate(ch as u8)
+        GlyphGenerator::new(params).generate(ch as u8)
     } else if in_range(cp, HIRAGANA_RANGE) {
         hiragana::generate(ch, params)
     } else if in_range(cp, KATAKANA_RANGE) {
         katakana::generate(ch, params)
     } else if in_range(cp, CJK_UNIFIED_RANGE) {
-        kanji::generate(ch, params)
+        Ok(kanji::generate(ch, params)?)
     } else {
-        let mut sdf = GlyphSdf::empty();
-        sdf.advance = 0.5;
-        sdf
+        Err(GlyphError::Unsupported(ch))
     }
 }
 
 /// The stroke skeleton `generate` rasterises for `ch`, or `None` when it has no glyph for it
-/// (it then draws a placeholder: a box for an ASCII byte, the empty field otherwise). Whitespace
+/// (`generate` then returns `Err`). Whitespace
 /// (U+0020, U+3000) has a glyph: `Some` skeleton without strokes that only advances the pen.
 ///
 /// `GlyphGenerator::new(params).generate_from_skeleton(&s)` is `generate(ch, params)` bit for
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn ascii_routes_to_real_generator() {
-        let sdf = generate('A', &MetaFontParams::sans_regular());
+        let sdf = generate('A', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
         // A real glyph has at least one inside pixel (negative SDF).
         let any_inside = sdf.data.iter().any(|d| *d < 0.0);
@@ -167,25 +167,27 @@ mod tests {
 
     #[test]
     fn hiragana_routes_to_stub() {
-        let sdf = generate('あ', &MetaFontParams::sans_regular());
+        let sdf = generate('あ', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
     }
 
     #[test]
     fn katakana_routes_to_stub() {
-        let sdf = generate('ア', &MetaFontParams::sans_regular());
+        let sdf = generate('ア', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
     }
 
     #[test]
     fn kanji_routes_to_stub() {
-        let sdf = generate('明', &MetaFontParams::sans_regular());
+        let sdf = generate('明', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
     }
 
     #[test]
-    fn unsupported_returns_placeholder_with_advance() {
-        let sdf = generate('가', &MetaFontParams::sans_regular());
-        assert!(sdf.advance > 0.0);
+    fn unsupported_is_an_error_not_a_placeholder() {
+        assert_eq!(
+            generate('가', &MetaFontParams::sans_regular()).err(),
+            Some(GlyphError::Unsupported('가'))
+        );
     }
 }

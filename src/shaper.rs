@@ -14,6 +14,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::atlas::SdfAtlas;
+use crate::glyph::GlyphError;
 use crate::param::MetaFontParams;
 
 /// Maximum kerning pairs in table
@@ -229,8 +230,10 @@ impl TextShaper {
             .map_or(0.0, |idx| self.kern_table[idx].adjustment)
     }
 
-    /// Shape a single line of text using atlas for metrics
-    pub fn shape_line(&self, text: &str, atlas: &mut SdfAtlas) -> ShapedLine {
+    /// Shape a single line of text using atlas for metrics (`Err` at the first character without a
+    /// glyph)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn shape_line(&self, text: &str, atlas: &mut SdfAtlas) -> Result<ShapedLine, GlyphError> {
         let mut glyphs = Vec::new();
         let mut cursor_x: f32 = 0.0;
         let mut prev_char: Option<char> = None;
@@ -250,7 +253,7 @@ impl TextShaper {
             }
 
             // Get glyph metrics from atlas
-            let entry = atlas.get_or_insert(ch);
+            let entry = atlas.get_or_insert(ch)?;
 
             glyphs.push(ShapedGlyph {
                 codepoint: ch,
@@ -264,15 +267,22 @@ impl TextShaper {
             prev_char = Some(ch);
         }
 
-        ShapedLine {
+        Ok(ShapedLine {
             width: cursor_x,
             glyphs,
             y_offset: 0.0,
-        }
+        })
     }
 
-    /// Shape text with automatic line breaking at `max_width`
-    pub fn shape_text(&self, text: &str, atlas: &mut SdfAtlas, max_width: f32) -> Vec<ShapedLine> {
+    /// Shape text with automatic line breaking at `max_width` (`Err` at the first character without
+    /// a glyph)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn shape_text(
+        &self,
+        text: &str,
+        atlas: &mut SdfAtlas,
+        max_width: f32,
+    ) -> Result<Vec<ShapedLine>, GlyphError> {
         let mut lines: Vec<ShapedLine> = Vec::new();
         let line_step = self.line_height * (self.params.ascender + self.params.descender);
 
@@ -280,7 +290,7 @@ impl TextShaper {
         for raw_line in text.split('\n') {
             if max_width <= 0.0 || max_width >= 1e6 {
                 // No wrapping
-                let mut shaped = self.shape_line(raw_line, atlas);
+                let mut shaped = self.shape_line(raw_line, atlas)?;
                 shaped.y_offset = lines.len() as f32 * line_step;
                 lines.push(shaped);
             } else {
@@ -298,11 +308,11 @@ impl TextShaper {
                         s
                     };
 
-                    let test_shaped = self.shape_line(&test_line, atlas);
+                    let test_shaped = self.shape_line(&test_line, atlas)?;
 
                     if test_shaped.width > max_width && !current_line.is_empty() {
                         // Emit current line
-                        let mut shaped = self.shape_line(&current_line, atlas);
+                        let mut shaped = self.shape_line(&current_line, atlas)?;
                         shaped.y_offset = lines.len() as f32 * line_step;
                         lines.push(shaped);
                         current_line = alloc::string::String::from(*word);
@@ -312,7 +322,7 @@ impl TextShaper {
 
                     // Last word in line
                     if i == words.len() - 1 && !current_line.is_empty() {
-                        let mut shaped = self.shape_line(&current_line, atlas);
+                        let mut shaped = self.shape_line(&current_line, atlas)?;
                         shaped.y_offset = lines.len() as f32 * line_step;
                         lines.push(shaped);
                     }
@@ -329,17 +339,25 @@ impl TextShaper {
             }
         }
 
-        lines
+        Ok(lines)
     }
 
-    /// Measure text width without full shaping
-    pub fn measure_width(&self, text: &str, atlas: &mut SdfAtlas) -> f32 {
-        self.shape_line(text, atlas).width
+    /// Measure text width without full shaping (`Err` at the first character without a glyph)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn measure_width(&self, text: &str, atlas: &mut SdfAtlas) -> Result<f32, GlyphError> {
+        Ok(self.shape_line(text, atlas)?.width)
     }
 
-    /// Compute text bounding box (width, height) for multi-line text
-    pub fn measure_text(&self, text: &str, atlas: &mut SdfAtlas, max_width: f32) -> (f32, f32) {
-        let lines = self.shape_text(text, atlas, max_width);
+    /// Compute text bounding box (width, height) for multi-line text (`Err` at the first character
+    /// without a glyph)
+    #[allow(clippy::missing_errors_doc)]
+    pub fn measure_text(
+        &self,
+        text: &str,
+        atlas: &mut SdfAtlas,
+        max_width: f32,
+    ) -> Result<(f32, f32), GlyphError> {
+        let lines = self.shape_text(text, atlas, max_width)?;
         let mut total_width: f32 = 0.0;
         for line in &lines {
             if line.width > total_width {
@@ -348,7 +366,7 @@ impl TextShaper {
         }
         let line_step = self.line_height * (self.params.ascender + self.params.descender);
         let total_height = lines.len() as f32 * line_step;
-        (total_width, total_height)
+        Ok((total_width, total_height))
     }
 }
 
@@ -420,7 +438,7 @@ mod tests {
     fn test_shape_single_char() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let line = shaper.shape_line("A", &mut atlas);
+        let line = shaper.shape_line("A", &mut atlas).unwrap();
         assert_eq!(line.glyphs.len(), 1);
         assert!(line.width > 0.0);
         assert_eq!(line.glyphs[0].codepoint, 'A');
@@ -430,7 +448,7 @@ mod tests {
     fn test_shape_word() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let line = shaper.shape_line("HAIL", &mut atlas);
+        let line = shaper.shape_line("HAIL", &mut atlas).unwrap();
         assert_eq!(line.glyphs.len(), 4);
         // Each glyph should advance to the right
         for i in 1..line.glyphs.len() {
@@ -442,7 +460,7 @@ mod tests {
     fn test_shape_with_space() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let line = shaper.shape_line("A B", &mut atlas);
+        let line = shaper.shape_line("A B", &mut atlas).unwrap();
         assert_eq!(line.glyphs.len(), 2); // Spaces aren't glyphs
                                           // B should be further right than A's advance
         assert!(line.glyphs[1].x > line.glyphs[0].advance);
@@ -452,7 +470,7 @@ mod tests {
     fn test_shape_multiline() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let lines = shaper.shape_text("AB\nHI", &mut atlas, 0.0);
+        let lines = shaper.shape_text("AB\nHI", &mut atlas, 0.0).unwrap();
         assert_eq!(lines.len(), 2);
         assert!(lines[1].y_offset > lines[0].y_offset);
     }
@@ -461,8 +479,8 @@ mod tests {
     fn test_measure_width() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let w1 = shaper.measure_width("A", &mut atlas);
-        let w2 = shaper.measure_width("AA", &mut atlas);
+        let w1 = shaper.measure_width("A", &mut atlas).unwrap();
+        let w2 = shaper.measure_width("AA", &mut atlas).unwrap();
         assert!(w2 > w1);
     }
 
@@ -470,10 +488,10 @@ mod tests {
     fn test_letter_spacing() {
         let mut shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let w_normal = shaper.measure_width("AB", &mut atlas);
+        let w_normal = shaper.measure_width("AB", &mut atlas).unwrap();
 
         shaper.set_letter_spacing(0.1);
-        let w_spaced = shaper.measure_width("AB", &mut atlas);
+        let w_spaced = shaper.measure_width("AB", &mut atlas).unwrap();
         assert!(w_spaced > w_normal);
     }
 
@@ -483,7 +501,7 @@ mod tests {
         let mut atlas = make_atlas();
 
         // Very narrow max width should force wrapping
-        let lines = shaper.shape_text("AB HI", &mut atlas, 0.3);
+        let lines = shaper.shape_text("AB HI", &mut atlas, 0.3).unwrap();
         assert!(lines.len() >= 2);
     }
 
@@ -491,7 +509,7 @@ mod tests {
     fn test_measure_text() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let (w, h) = shaper.measure_text("AB\nHI", &mut atlas, 0.0);
+        let (w, h) = shaper.measure_text("AB\nHI", &mut atlas, 0.0).unwrap();
         assert!(w > 0.0);
         assert!(h > 0.0);
     }
@@ -500,7 +518,7 @@ mod tests {
     fn test_empty_text() {
         let shaper = TextShaper::new(MetaFontParams::sans_regular());
         let mut atlas = make_atlas();
-        let line = shaper.shape_line("", &mut atlas);
+        let line = shaper.shape_line("", &mut atlas).unwrap();
         assert_eq!(line.glyphs.len(), 0);
         assert!((line.width).abs() < 0.001);
     }
@@ -512,8 +530,8 @@ mod tests {
         let shaper_sans = TextShaper::new(MetaFontParams::sans_regular());
         let shaper_serif = TextShaper::new(MetaFontParams::serif_regular());
 
-        let w_sans = shaper_sans.measure_width("A", &mut atlas_sans);
-        let w_serif = shaper_serif.measure_width("A", &mut atlas_serif);
+        let w_sans = shaper_sans.measure_width("A", &mut atlas_sans).unwrap();
+        let w_serif = shaper_serif.measure_width("A", &mut atlas_serif).unwrap();
         // Both should produce positive width
         assert!(w_sans > 0.0);
         assert!(w_serif > 0.0);

@@ -572,13 +572,15 @@ fn procedural_advances_are_the_skeleton_em_rounded_once() {
         params: alice_font::param::MetaFontParams::sans_regular(),
         units_per_em: 1000,
     };
-    for ch in ['A', 'g', 'ア', 'あ', '永', '\u{3000}'] {
+    for ch in ['A', 'g', 'ア', 'あ', '森', '\u{3000}'] {
         let s = alice_font::glyph::dispatcher::skeleton(ch, &m.params).unwrap();
         // oracle: the closed form, round(advance_em * 1000) ties away from zero
         let want = (f64::from(s.advance) * 1000.0).round() as i32;
         assert_eq!(m.advance(ch), Some(want), "{ch:?}");
     }
     assert_eq!(m.advance('☃'), None);
+    // a registered kanji with a part without a skeleton has no glyph, so no advance either
+    assert_eq!(m.advance('永'), None);
 }
 
 /// The bits of a fixed corpus: the same on every target. CI runs this test natively and on

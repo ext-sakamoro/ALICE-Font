@@ -9,7 +9,7 @@
 //! Author: Moroya Sakamoto
 
 use crate::glyph::cjk_strokes::{add_cjk_stroke, CjkStrokeType, StrokePlacement};
-use crate::glyph::{GlyphGenerator, GlyphSdf, GlyphSkeleton};
+use crate::glyph::{GlyphError, GlyphGenerator, GlyphSdf, GlyphSkeleton};
 use crate::param::MetaFontParams;
 use crate::stroke::{Point2, Stroke};
 
@@ -18,20 +18,11 @@ const KANA_ADVANCE: f32 = 1.0;
 
 /// Generate the SDF for a hiragana character.
 ///
-/// Falls back to an empty placeholder for any character not yet covered.
-#[must_use]
-pub fn generate(ch: char, params: &MetaFontParams) -> GlyphSdf {
-    build_skeleton(ch).map_or_else(
-        || {
-            let mut sdf = GlyphSdf::empty();
-            sdf.advance = KANA_ADVANCE;
-            sdf
-        },
-        |skel| {
-            let gen = GlyphGenerator::new(params);
-            gen.generate_from_skeleton(&skel)
-        },
-    )
+/// [`GlyphError::NoGlyph`] for a character without a skeleton (no empty placeholder)
+#[allow(clippy::missing_errors_doc)]
+pub fn generate(ch: char, params: &MetaFontParams) -> Result<GlyphSdf, GlyphError> {
+    let skel = build_skeleton(ch).ok_or(GlyphError::NoGlyph(ch))?;
+    Ok(GlyphGenerator::new(params).generate_from_skeleton(&skel))
 }
 
 /// Build the stroke skeleton for a hiragana character. Returns `None` for
@@ -1401,7 +1392,7 @@ mod tests {
 
     #[test]
     fn generate_returns_empty_with_advance_for_unimplemented() {
-        let sdf = generate('か', &MetaFontParams::sans_regular());
+        let sdf = generate('か', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
     }
 
@@ -1428,7 +1419,7 @@ mod tests {
     fn implemented_glyphs_have_inside_pixels() {
         let params = MetaFontParams::sans_regular();
         for &ch in IMPLEMENTED {
-            let sdf = generate(ch, &params);
+            let sdf = generate(ch, &params).unwrap();
             assert!(sdf.advance > 0.0, "{ch}: advance should be positive");
             let inside = sdf.data.iter().any(|d| *d < 0.0);
             assert!(inside, "{ch}: rasterized glyph should have inside pixels");
@@ -1442,7 +1433,7 @@ mod tests {
     fn implemented_glyphs_bbox_in_unit_square() {
         let params = MetaFontParams::sans_regular();
         for &ch in IMPLEMENTED {
-            let sdf = generate(ch, &params);
+            let sdf = generate(ch, &params).unwrap();
             assert!(
                 sdf.bbox_min.x > -0.5 && sdf.bbox_max.x < 1.5,
                 "{ch}: bbox x out of range"

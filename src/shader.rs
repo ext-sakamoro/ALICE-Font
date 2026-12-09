@@ -197,8 +197,8 @@ impl MultiGlyphPayload {
             + core::mem::size_of::<f32>()
     }
 
-    /// Glyph 数を返す (`text.chars().count()` と一致するとは限らない、
-    /// 未登録 skip の可能性あり)。
+    /// Glyph 数を返す (`text.chars().count()` と一致する、pack できない文字があれば
+    /// [`pack_string_for_shader`] が `None` を返すので skip は無い)。
     #[must_use]
     pub fn glyph_count(&self) -> usize {
         self.glyphs.len()
@@ -207,11 +207,11 @@ impl MultiGlyphPayload {
 
 /// Text (複数 kanji) を fragment-shader-ready `MultiGlyphPayload` に pack。
 ///
-/// - reading order で `text.chars()` を舐め、[`pack_glyph_for_shader`] で
-///   pack 成功したものだけ `glyphs` に追加。
-/// - `x_offset` は「pack 済 glyph advance の累積」で計算 (skip した文字の
-///   分は空白として現れない、text は詰まった layout になる)。
-/// - text が空 or 全 char が pack 失敗の場合は `None` を返す。
+/// - reading order で `text.chars()` を舐め、各文字を [`pack_glyph_for_shader`] で pack する。
+/// - 1 文字でも pack できない (skeleton の無い) 文字があれば `None` (黙って飛ばさない、
+///   2026-12-09 まではその文字を詰めて飛ばしていた)。
+/// - `x_offset` は glyph advance の累積。
+/// - text が空の場合も `None`。
 ///
 /// # Examples
 ///
@@ -231,15 +231,15 @@ pub fn pack_string_for_shader(text: &str, params: &MetaFontParams) -> Option<Mul
     let mut layout = Vec::new();
     let mut cursor = 0.0f32;
     for ch in text.chars() {
-        if let Some(payload) = pack_glyph_for_shader(ch, params) {
-            let advance = payload.advance;
-            layout.push(GlyphLayout {
-                x_offset: cursor,
-                advance,
-            });
-            cursor += advance;
-            glyphs.push(payload);
-        }
+        // a character without a glyph fails the whole string (no silent hole)
+        let payload = pack_glyph_for_shader(ch, params)?;
+        let advance = payload.advance;
+        layout.push(GlyphLayout {
+            x_offset: cursor,
+            advance,
+        });
+        cursor += advance;
+        glyphs.push(payload);
     }
     if glyphs.is_empty() {
         None
@@ -532,10 +532,18 @@ mod tests {
     fn pack_grade1_all_80_chars_no_panic() {
         let params = MetaFontParams::sans_regular();
         for &ch in GRADE_1_KANJI {
-            // Some grade-1 chars are Leaf → renders placeholder rectangle
-            // (4 strokes), still packable. All 80 must return Some.
-            let payload = pack_glyph_for_shader(ch, &params)
-                .unwrap_or_else(|| panic!("grade-1 {ch} (U+{:04X}) failed to pack", ch as u32));
+            // packs exactly when the kanji has a skeleton (a missing part is None, no box)
+            let Some(payload) = pack_glyph_for_shader(ch, &params) else {
+                assert!(
+                    matches!(
+                        crate::glyph::kanji::try_build_skeleton(ch),
+                        Err(crate::glyph::kanji::KanjiError::MissingPart { .. })
+                    ),
+                    "grade-1 {ch} (U+{:04X}) failed to pack",
+                    ch as u32
+                );
+                continue;
+            };
             assert!(
                 payload.stroke_count() > 0,
                 "grade-1 {ch}: pack succeeded but stroke_count == 0"
@@ -623,12 +631,12 @@ mod tests {
     }
 
     #[test]
-    fn pack_string_skips_unregistered_glyphs() {
+    fn pack_string_fails_on_a_glyph_it_cannot_pack() {
         let params = MetaFontParams::sans_regular();
-        // "森龥明" — 龥 は未登録、skip されて 2 glyph の text になる。
-        let text = pack_string_for_shader("森龥明", &params).unwrap();
+        // "森龥明" — 龥 は未登録、黙って詰めずに文字列全体が None
+        assert!(pack_string_for_shader("森龥明", &params).is_none());
+        let text = pack_string_for_shader("森明", &params).unwrap();
         assert_eq!(text.glyph_count(), 2);
-        // 森 + 明 の順序が保持されている。
         assert!(text.glyphs[0].stroke_count() > 0);
         assert!(text.glyphs[1].stroke_count() > 0);
     }
@@ -810,7 +818,7 @@ mod tests {
     fn multi_glyph_16_glyphs_still_single_chunk() {
         let params = MetaFontParams::sans_regular();
         // ちょうど 16 glyph = 1 chunk 満載。
-        let text = "一二三四五六七八九十百千万木火水";
+        let text = "一二三八十百木水土日月山田口人大";
         assert_eq!(text.chars().count(), 16);
         let payload = pack_string_for_shader(text, &params).unwrap();
         assert_eq!(payload.glyph_count(), 16);
@@ -822,7 +830,7 @@ mod tests {
     fn multi_glyph_17_glyphs_splits_to_two_chunks() {
         let params = MetaFontParams::sans_regular();
         // 17 glyph = 16 + 1 → 2 chunks。
-        let text = "一二三四五六七八九十百千万木火水土";
+        let text = "一二三八十百木水土日月山田口人大中";
         assert_eq!(text.chars().count(), 17);
         let payload = pack_string_for_shader(text, &params).unwrap();
         assert_eq!(payload.glyph_count(), 17);
@@ -897,7 +905,7 @@ mod tests {
     #[test]
     fn multi_glyph_ubo_second_chunk_encodes_partial_glyph_count() {
         let params = MetaFontParams::sans_regular();
-        let text = "一二三四五六七八九十百千万木火水土";
+        let text = "一二三八十百木水土日月山田口人大中";
         let payload = pack_string_for_shader(text, &params).unwrap();
         let chunks = payload.to_std140_ubo_chunks();
         assert_eq!(chunks.len(), 2);

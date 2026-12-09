@@ -190,11 +190,14 @@ impl PyGlyphGenerator {
         }
     }
 
-    /// Generate SDF for a character (ASCII byte value)
-    fn generate(&self, ch: u8) -> PyGlyphSdf {
-        PyGlyphSdf {
-            inner: self.inner.generate(ch),
-        }
+    /// Generate SDF for a character (ASCII byte value); ValueError when it has no glyph
+    fn generate(&self, ch: u8) -> PyResult<PyGlyphSdf> {
+        Ok(PyGlyphSdf {
+            inner: self
+                .inner
+                .generate(ch)
+                .map_err(|e| PyValueError::new_err(alloc::format!("{e}")))?,
+        })
     }
 
     /// Generate SDF for a character string (first char only)
@@ -204,7 +207,10 @@ impl PyGlyphGenerator {
             .first()
             .ok_or_else(|| PyValueError::new_err("empty string"))?;
         Ok(PyGlyphSdf {
-            inner: self.inner.generate(*byte),
+            inner: self
+                .inner
+                .generate(*byte)
+                .map_err(|e| PyValueError::new_err(alloc::format!("{e}")))?,
         })
     }
 }

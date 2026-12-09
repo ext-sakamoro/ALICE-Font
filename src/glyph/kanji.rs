@@ -4,7 +4,9 @@
 //! のスケルトン定義と常用漢字 2,136 字を順次追加していく。
 //!
 //! 現時点では、`cjk::ids_db::KANJI_DB` に登録された漢字を IDS 経由で
-//! 合成可能。未登録の漢字は空 SDF を返す。
+//! 合成可能。未登録の漢字と、分解が skeleton の無い部品に届く漢字は
+//! [`try_build_skeleton`] と [`generate`] が [`KanjiError`] を返す
+//! (2026-12-09 まで前者は四角の placeholder を描き、未登録は空 SDF だった)。
 //!
 //! 詳細は `docs/CJK_KANJI_SPEC.md` 参照。
 //!
@@ -42,41 +44,102 @@ impl Bbox {
     }
 }
 
+/// Why a kanji has no skeleton
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KanjiError {
+    /// Not in [`crate::cjk::ids_db::KANJI_DB`]
+    NotRegistered(char),
+    /// Its IDS does not parse
+    IdsParse(char),
+    /// Its decomposition reaches `part`, which has no skeleton (a kanji whose IDS is itself is its
+    /// own part)
+    MissingPart {
+        /// the kanji asked for
+        glyph: char,
+        /// the first part, in IDS order, without a skeleton
+        part: char,
+    },
+    /// Every part is present but none adds a stroke
+    NoStrokes(char),
+}
+
+impl core::fmt::Display for KanjiError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotRegistered(c) => write!(f, "{c} (U+{:04X}) is not in the kanji DB", *c as u32),
+            Self::IdsParse(c) => write!(f, "the IDS of {c} (U+{:04X}) does not parse", *c as u32),
+            Self::MissingPart { glyph, part } => write!(
+                f,
+                "{glyph} (U+{:04X}) needs the part {part} (U+{:04X}), which has no skeleton",
+                *glyph as u32, *part as u32
+            ),
+            Self::NoStrokes(c) => write!(f, "{c} (U+{:04X}) has no stroke", *c as u32),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for KanjiError {}
+
 /// Kanji の GlyphSkeleton を IDS 経由で構築する (CPU rasterisation 抜き)。
 ///
-/// [`generate`] は本関数 + `GlyphGenerator::generate_from_skeleton` の合成。
-/// shader path (`crate::shader::pack_glyph_for_shader`) は本関数のみ経由し、
-/// CPU 側 SDF 生成 (`generate_from_skeleton`) は使わない。
-///
-/// 未登録の kanji、IDS parse 失敗、stroke 数 0 の場合は `None` を返す。
-#[must_use]
-pub fn build_skeleton(ch: char) -> Option<GlyphSkeleton> {
-    let def = kanji_lookup(ch)?;
-    let tree = parse(def.ids).ok()?;
+/// 部品の skeleton が 1 つでも無ければ [`KanjiError::MissingPart`] (四角で代替しない)。
+#[allow(clippy::missing_errors_doc)]
+pub fn try_build_skeleton(ch: char) -> Result<GlyphSkeleton, KanjiError> {
+    let def = kanji_lookup(ch).ok_or(KanjiError::NotRegistered(ch))?;
+    let tree = parse(def.ids).map_err(|_| KanjiError::IdsParse(ch))?;
+    let bbox = Bbox::unit();
+    if let Some(part) = first_missing_part(&tree) {
+        return Err(KanjiError::MissingPart { glyph: ch, part });
+    }
 
     let mut skel = GlyphSkeleton::empty();
     skel.advance = KANJI_ADVANCE;
-    let bbox = Bbox::unit();
     let mut strokes_added = 0usize;
     add_ids_strokes(&tree, bbox, &mut skel, &mut strokes_added);
 
     if strokes_added == 0 {
-        None
+        Err(KanjiError::NoStrokes(ch))
     } else {
-        Some(skel)
+        Ok(skel)
     }
 }
 
-/// Kanji の SDF を生成する。未登録の漢字は空 SDF を返す。
+/// Kanji の GlyphSkeleton (失敗の理由が要らない呼び出し向け、[`try_build_skeleton`] の `ok()`)。
+///
+/// [`generate`] は本関数 + `GlyphGenerator::generate_from_skeleton` の合成。
+/// shader path (`crate::shader::pack_glyph_for_shader`) は本関数のみ経由し、
+/// CPU 側 SDF 生成 (`generate_from_skeleton`) は使わない。
 #[must_use]
-pub fn generate(ch: char, params: &MetaFontParams) -> GlyphSdf {
-    let Some(skel) = build_skeleton(ch) else {
-        let mut sdf = GlyphSdf::empty();
-        sdf.advance = KANJI_ADVANCE;
-        return sdf;
-    };
-    let gen = GlyphGenerator::new(params);
-    gen.generate_from_skeleton(&skel)
+pub fn build_skeleton(ch: char) -> Option<GlyphSkeleton> {
+    try_build_skeleton(ch).ok()
+}
+
+/// the first leaf of `tree`, in IDS order, without a skeleton
+fn first_missing_part(tree: &Ids) -> Option<char> {
+    match tree {
+        Ids::Leaf(ch) => component_strokes(*ch, Bbox::unit())
+            .is_none()
+            .then_some(*ch),
+        Ids::Binary { first, second, .. } => {
+            first_missing_part(first).or_else(|| first_missing_part(second))
+        }
+        Ids::Ternary {
+            first,
+            second,
+            third,
+            ..
+        } => first_missing_part(first)
+            .or_else(|| first_missing_part(second))
+            .or_else(|| first_missing_part(third)),
+    }
+}
+
+/// Kanji の SDF を生成する。skeleton が作れない漢字は [`try_build_skeleton`] の `Err` (空 SDF は返さない)
+#[allow(clippy::missing_errors_doc)]
+pub fn generate(ch: char, params: &MetaFontParams) -> Result<GlyphSdf, KanjiError> {
+    let skel = try_build_skeleton(ch)?;
+    Ok(GlyphGenerator::new(params).generate_from_skeleton(&skel))
 }
 
 /// IDS ツリーを再帰的に展開して、各部品のストロークを `skel` に追加する。
@@ -288,10 +351,11 @@ fn inset(b: Bbox, margin: f32) -> Bbox {
 }
 
 /// 単一の部品文字を、指定 bbox に収まるようにストロークを `skel` に追加する。
-/// S5 時点では、最頻出の部首 (一, 二, 木, 日, 月, 口, 田, 力, 女, 子, 玉, 囗, 冂) について
-/// 簡易スケルトンを持つ。それ以外の部首は placeholder の正方形枠を描画する。
+/// skeleton の無い部品は何も足さない ([`try_build_skeleton`] が先に [`KanjiError::MissingPart`] で止める)。
 fn add_component_strokes(ch: char, b: Bbox, skel: &mut GlyphSkeleton, count: &mut usize) {
-    let strokes = component_strokes(ch, b);
+    let Some(strokes) = component_strokes(ch, b) else {
+        return;
+    };
     for stroke in strokes {
         if *count >= MAX_GLYPH_STROKES {
             return;
@@ -304,10 +368,11 @@ fn add_component_strokes(ch: char, b: Bbox, skel: &mut GlyphSkeleton, count: &mu
 /// 部品 char の Bezier ストローク列を返す。
 ///
 /// `m(u, v)` は正規化座標 `[0, 1]^2` を bbox 内ワールド座標に写像するヘルパ。
-/// S6.6 までに 40+ の主要部品を定義し、未定義は矩形 placeholder で代替する。
-fn component_strokes(ch: char, b: Bbox) -> Vec<Stroke> {
+/// 定義の無い部品は `None` (四角などで代替しない)。
+#[allow(clippy::too_many_lines)]
+fn component_strokes(ch: char, b: Bbox) -> Option<Vec<Stroke>> {
     let m = |u: f32, v: f32| Point2::new(b.x + u * b.w, b.y + v * b.h);
-    match ch {
+    Some(match ch {
         // ---- Stroke-count 1-2 atomic shapes ---------------------------------
         '一' => alloc::vec![Stroke::line(m(0.1, 0.5), m(0.9, 0.5))],
         '二' => alloc::vec![
@@ -2255,13 +2320,8 @@ fn component_strokes(ch: char, b: Bbox) -> Vec<Stroke> {
             Stroke::line(m(0.1, 0.1), m(0.9, 0.1)),
         ],
         // ---- placeholder fallback ------------------------------------------
-        _ => alloc::vec![
-            Stroke::line(m(0.2, 0.85), m(0.8, 0.85)),
-            Stroke::line(m(0.8, 0.85), m(0.8, 0.15)),
-            Stroke::line(m(0.2, 0.15), m(0.8, 0.15)),
-            Stroke::line(m(0.2, 0.85), m(0.2, 0.15)),
-        ],
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -2269,9 +2329,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unregistered_returns_empty_with_advance() {
-        let sdf = generate('龥', &MetaFontParams::sans_regular());
-        assert!(sdf.advance > 0.0);
+    fn unregistered_is_an_error_not_an_empty_field() {
+        assert_eq!(
+            generate('龥', &MetaFontParams::sans_regular()).err(),
+            Some(KanjiError::NotRegistered('龥'))
+        );
     }
 
     #[test]
@@ -2279,7 +2341,12 @@ mod tests {
         let params = MetaFontParams::sans_regular();
         // 登録済みの漢字から代表的なものを選択。
         for ch in ['明', '品', '加', '仕', '体', '部', '思', '記', '時'] {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(sdf.advance > 0.0, "{ch}: advance positive");
             let inside = sdf.data.iter().any(|d| *d < 0.0);
             assert!(inside, "{ch}: should have inside pixels after composition");
@@ -2292,14 +2359,14 @@ mod tests {
     #[test]
     fn mei_kanji_renders_two_components() {
         // 明 = ⿰日月 — 5 (日) + 5 (月) = 10 strokes, all should fit in 16-slot skeleton.
-        let sdf = generate('明', &MetaFontParams::sans_regular());
+        let sdf = generate('明', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
     }
 
     #[test]
     fn nested_kanji_renders() {
         // 品 = ⿱口⿰口口 — depth 2 nesting (3 occurrences of 口).
-        let sdf = generate('品', &MetaFontParams::sans_regular());
+        let sdf = generate('品', &MetaFontParams::sans_regular()).unwrap();
         assert!(sdf.advance > 0.0);
         let inside = sdf.data.iter().any(|d| *d < 0.0);
         assert!(inside);
@@ -2336,7 +2403,12 @@ mod tests {
     fn grade1_all_80_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
         for &ch in crate::cjk::ids_db::GRADE_1_KANJI {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(
                 sdf.advance > 0.0,
                 "grade-1 {ch} (U+{:04X}): advance must be positive",
@@ -2368,7 +2440,12 @@ mod tests {
     fn grade2_all_160_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
         for &ch in crate::cjk::ids_db::GRADE_2_KANJI {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(
                 sdf.advance > 0.0,
                 "grade-2 {ch} (U+{:04X}): advance must be positive",
@@ -2399,7 +2476,12 @@ mod tests {
     fn grade3_all_199_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
         for &ch in crate::cjk::ids_db::GRADE_3_KANJI {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(
                 sdf.advance > 0.0,
                 "grade-3 {ch} (U+{:04X}): advance must be positive",
@@ -2430,7 +2512,12 @@ mod tests {
     fn grade4_all_211_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
         for &ch in crate::cjk::ids_db::GRADE_4_KANJI {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(
                 sdf.advance > 0.0,
                 "grade-4 {ch} (U+{:04X}): advance must be positive",
@@ -2461,7 +2548,12 @@ mod tests {
     fn grade5_all_186_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
         for &ch in crate::cjk::ids_db::GRADE_5_KANJI {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(
                 sdf.advance > 0.0,
                 "grade-5 {ch} (U+{:04X}): advance must be positive",
@@ -2494,7 +2586,12 @@ mod tests {
     fn grade6_all_182_chars_render_non_empty() {
         let params = MetaFontParams::sans_regular();
         for &ch in crate::cjk::ids_db::GRADE_6_KANJI {
-            let sdf = generate(ch, &params);
+            let sdf = match generate(ch, &params) {
+                Ok(sdf) => sdf,
+                // a part without a skeleton: an error, counted by tests/kanji_parts.rs
+                Err(KanjiError::MissingPart { glyph, .. }) if glyph == ch => continue,
+                Err(e) => panic!("{ch}: {e}"),
+            };
             assert!(
                 sdf.advance > 0.0,
                 "grade-6 {ch} (U+{:04X}): advance must be positive",

@@ -10,7 +10,8 @@
 //! Author: Moroya Sakamoto
 
 use alice_font::cjk::ids_db::KANJI_DB;
-use alice_font::glyph::{GlyphGenerator, GlyphSdf};
+use alice_font::glyph::kanji::{try_build_skeleton, KanjiError};
+use alice_font::glyph::{GlyphError, GlyphGenerator, GlyphSdf};
 use alice_font::glyph_dispatcher::{self, generate, skeleton};
 use alice_font::MetaFontParams;
 
@@ -59,7 +60,7 @@ fn a_skeleton_rasterises_to_what_generate_draws() {
                     "{ch:?}: a skeleton without strokes"
                 );
                 assert!(
-                    same(&gen.generate_from_skeleton(&s), &generate(ch, &p)),
+                    same(&gen.generate_from_skeleton(&s), &generate(ch, &p).unwrap()),
                     "{ch:?}: the skeleton does not rasterise to generate's glyph"
                 );
                 drawn += 1;
@@ -80,39 +81,46 @@ fn none_is_exactly_the_placeholder() {
             .filter(|&c| skeleton(c, &p).is_none())
             .collect();
         assert!(ascii_none.is_empty(), "{ascii_none:?}");
-        // the placeholder itself: bytes outside the printable range drawn by the generator
-        // (DEL and the control bytes) all get the same box, which has ink and is no real glyph
+        // bytes outside the printable range (DEL and the control bytes) have no glyph: the
+        // generator returns an error for each, never a drawn placeholder
         let gen = GlyphGenerator::new(&p);
-        let boxes: Vec<GlyphSdf> = [0x01u8, 0x1F, 0x7F, 0x80, 0xFF]
-            .iter()
-            .map(|&b| gen.generate(b))
-            .collect();
-        assert!(boxes.len() > 1);
-        for w in boxes.windows(2) {
-            assert!(same(&w[0], &w[1]), "the placeholder differs between bytes");
+        let mut compared = 0;
+        for b in [0x01u8, 0x1F, 0x7F, 0x80, 0xFF] {
+            assert_eq!(
+                gen.generate(b).err(),
+                Some(GlyphError::NoGlyph(char::from(b)))
+            );
+            compared += 1;
         }
-        assert!(
-            boxes[0].data.iter().any(|v| *v < 0.0),
-            "the placeholder draws nothing"
-        );
+        assert_eq!(compared, 5);
         for c in ('A'..='Z').chain('a'..='z').chain('0'..='9') {
             let s = skeleton(c, &p).unwrap_or_else(|| panic!("{c:?} has a glyph"));
-            assert!(
-                !same(&gen.generate_from_skeleton(&s), &boxes[0]),
-                "{c:?} draws the placeholder box"
-            );
+            let g = generate(c, &p).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+            assert!(same(&gen.generate_from_skeleton(&s), &g), "{c:?}");
+            assert!(g.data.iter().any(|v| *v < 0.0), "{c:?} draws nothing");
         }
-        // kana / kanji / other: None ⇔ the empty field, except whitespace (U+3000), which is
-        // blank but has a glyph (an empty skeleton, tests/glyph_whitespace.rs)
+        // kana / kanji / other: no skeleton ⇔ generate is an error (never an empty field or a
+        // box); a glyph that generate does return is never the empty field, except whitespace
+        // (U+3000, an empty skeleton, tests/glyph_whitespace.rs)
         let empty = GlyphSdf::empty();
         for ch in characters().into_iter().filter(|c| (*c as u32) > 0x7E) {
             let none = skeleton(ch, &p).is_none();
-            let blank = generate(ch, &p)
-                .data
-                .iter()
-                .zip(&empty.data)
-                .all(|(x, y)| x.to_bits() == y.to_bits());
-            assert_eq!(none, blank && ch != '\u{3000}', "{ch:?}");
+            match generate(ch, &p) {
+                Err(_) => assert!(none, "{ch:?}: generate fails but a skeleton exists"),
+                Ok(g) => {
+                    assert!(!none, "{ch:?}: a glyph without a skeleton");
+                    let blank = g
+                        .data
+                        .iter()
+                        .zip(&empty.data)
+                        .all(|(x, y)| x.to_bits() == y.to_bits());
+                    assert_eq!(
+                        blank,
+                        ch == '\u{3000}',
+                        "{ch:?}: an empty field returned as a glyph"
+                    );
+                }
+            }
         }
         assert!(skeleton('鬱', &p).is_none());
         assert!(skeleton('€', &p).is_none());
@@ -120,11 +128,21 @@ fn none_is_exactly_the_placeholder() {
 }
 
 #[test]
-fn every_registered_kanji_and_basic_kana_have_a_skeleton() {
+fn every_registered_kanji_has_a_skeleton_or_names_its_missing_part() {
     let p = MetaFontParams::sans_regular();
+    let mut compared = 0;
     for d in KANJI_DB {
-        assert!(skeleton(d.codepoint, &p).is_some(), "{:?}", d.codepoint);
+        match try_build_skeleton(d.codepoint) {
+            Ok(_) => assert!(skeleton(d.codepoint, &p).is_some(), "{:?}", d.codepoint),
+            Err(KanjiError::MissingPart { glyph, .. }) => {
+                assert_eq!(glyph, d.codepoint);
+                assert!(skeleton(d.codepoint, &p).is_none(), "{:?}", d.codepoint);
+            }
+            Err(e) => panic!("{:?}: {e}", d.codepoint),
+        }
+        compared += 1;
     }
+    assert_eq!(compared, KANJI_DB.len());
     for c in "あいうえおアイウエオ".chars() {
         assert!(skeleton(c, &p).is_some(), "{c:?}");
     }

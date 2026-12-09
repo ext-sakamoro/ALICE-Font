@@ -24,7 +24,8 @@ fn presets() -> [(&'static str, MetaFontParams); 7] {
 }
 
 // latin, kana and kanji: the three generator paths of the dispatcher
-const CHARS: &str = "IOHWmo愛してる日本語アイ";
+// 愛 and 語 have no glyph from the procedural skeletons (a missing part, tests/kanji_parts.rs)
+const CHARS: &str = "IOHWmo森してる日本目アイ";
 
 #[test]
 fn the_contract_is_negative_inside_in_em() {
@@ -34,7 +35,9 @@ fn the_contract_is_negative_inside_in_em() {
 
 #[test]
 fn a_stroke_centre_is_negative_and_the_empty_field_positive() {
-    let sdf = GlyphGenerator::new(&MetaFontParams::sans_bold()).generate(b'I');
+    let sdf = GlyphGenerator::new(&MetaFontParams::sans_bold())
+        .generate(b'I')
+        .unwrap();
     // the I is one vertical stroke through the middle of its tile: the most negative texel of the
     // middle row is inside, and the tile corners are outside
     let row = N / 2;
@@ -55,6 +58,7 @@ fn a_stroke_centre_is_negative_and_the_empty_field_positive() {
     assert!(GlyphSdf::empty().data.iter().all(|&d| d > 0.0));
     assert!(
         glyph_dispatcher::generate(' ', &MetaFontParams::sans_bold())
+            .unwrap()
             .data
             .iter()
             .all(|&d| d > 0.0)
@@ -75,7 +79,8 @@ fn every_preset_interior_maps_inside_without_saturating() {
     let mut compared = 0usize;
     for (name, params) in presets() {
         for ch in CHARS.chars() {
-            let g = glyph_dispatcher::generate(ch, &params);
+            let g = glyph_dispatcher::generate(ch, &params)
+                .unwrap_or_else(|e| panic!("{name} {ch}: {e}"));
             let min = g.data.iter().copied().fold(f32::INFINITY, f32::min);
             assert!(min < 0.0, "{name} {ch}: no texel inside (min {min})");
             // deepest interior stays within the band, so coverage stays below 1
