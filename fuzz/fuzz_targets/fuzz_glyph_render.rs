@@ -5,7 +5,7 @@
 //! 起こり得る危険:
 //! - MetaFontParams の x_height / cap_height が 0 or 負値で NaN / div-by-zero
 //! - 極端な slant で幾何演算が inf 生成 → assert 誤爆
-//! - 未定義 codepoint (0x00, 0x80..) の placeholder 経路で panic
+//! - 字の無い byte (0x00, 0x80..) は Err(GlyphError::NoGlyph) を返す (panic しない)
 
 #![no_main]
 
@@ -17,7 +17,7 @@ use libfuzzer_sys::fuzz_target;
 struct FuzzInput {
     /// 40-byte MetaFontParams encoded form
     params_bytes: [u8; 40],
-    /// arbitrary u8 codepoint (ASCII / punct / placeholder 分岐)
+    /// arbitrary u8 codepoint (ASCII / punct / 字の無い byte の Err 分岐)
     ch: u8,
 }
 
@@ -28,7 +28,10 @@ fuzz_target!(|input: FuzzInput| {
         return;
     };
     let gen = GlyphGenerator::new(&params);
-    let sdf = gen.generate(input.ch);
+    // 字の無い byte は Err、その場合も panic しないことだけを見る
+    let Ok(sdf) = gen.generate(input.ch) else {
+        return;
+    };
 
     // sample が finite (not NaN / not Inf) であることを軽く検証
     // (0.5, 0.5) 中央 1 点のみでコスト最小、NaN 汚染を早期検出
