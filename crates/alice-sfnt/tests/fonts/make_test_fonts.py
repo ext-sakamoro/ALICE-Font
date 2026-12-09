@@ -12,8 +12,8 @@ transform.ttf TrueType composites beyond a 1/2 scale: rot (A rotated 30 degrees 
            moved, plus rot), and a short hmtx: the last two glyphs share one advance, so numberOfHMetrics is less
            than the glyph count and their advance is the last entry's
 
-The first four were made with an earlier fontTools; regenerating them now changes their bytes (not their
-outlines), so `--only transform` writes transform.ttf alone and leaves them as committed.
+head.created / head.modified are pinned (HEAD_TIME) and fontTools is told not to stamp the save time, so running
+the script again writes the same bytes; `--only transform` writes transform.ttf alone.
 
 The outlines the tests expect are the shapes drawn below, written out in tests/oracle.rs by hand.
 """
@@ -149,7 +149,14 @@ def check_transform(data: bytes):
     assert f["glyf"]["inner"].isComposite() and "inner" in [c.glyphName for c in f["glyf"]["nest"].components]
 
 
+# 2026-01-01 00:00:00 in the head table's epoch (seconds since 1904-01-01), a fixed date for reproducible bytes
+HEAD_TIME = 3850070400
+
+
 def save(font, name) -> bytes:
+    font["head"].created = HEAD_TIME
+    font["head"].modified = HEAD_TIME
+    font.recalcTimestamp = False
     buf = io.BytesIO()
     font.save(buf)
     (OUT / name).write_bytes(buf.getvalue())
@@ -168,6 +175,8 @@ def main():
     save(cff(True), "cubic2.otf")
     ttc = TTCollection()
     ttc.fonts = [TTFont(io.BytesIO(q)), TTFont(io.BytesIO(c))]
+    for f in ttc.fonts:
+        f.recalcTimestamp = False
     buf = io.BytesIO()
     ttc.save(buf)
     (OUT / "pair.ttc").write_bytes(buf.getvalue())
