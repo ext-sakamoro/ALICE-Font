@@ -1,0 +1,23 @@
+[package]
+name = "ios-bench"
+version = "0.1.0"
+edition = "2021"
+description = "A C entry around real-font-join's page build and field loop, for timing the same work natively on a phone next to the browser run. Linked only into a measuring app build; not used at runtime."
+license = "LicenseRef-Proprietary"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+real-font-join = { path = "../real-font-join" }
+
+[package.metadata.alice]
+surfaces = []
+
+[profile.release]
+# the same as the wasm build of real-font-join (opt-level 3 by default, no debug assertions)
+opt-level = 3
+
+# built on its own, not as a member of the root workspace (the root also lists it in exclude)
+[workspace]
