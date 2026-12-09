@@ -125,7 +125,10 @@ pub use game::{Color4, EffectStack, GameTextStyle, StyledGlyph, TextEffect};
 pub use glyph::cjk_strokes::{add_cjk_stroke, CjkStrokeType, StrokePlacement};
 pub use glyph::dispatcher::{self as glyph_dispatcher, GlyphCategory};
 pub use glyph::helpers::KAPPA;
-pub use glyph::{GlyphGenerator, GlyphSdf};
+pub use glyph::{
+    coverage_edge_value, GlyphGenerator, GlyphSdf, SdfSign, SdfUnit, GLYPH_SDF_SIGN,
+    GLYPH_SDF_SPREAD_EM, GLYPH_SDF_UNIT,
+};
 pub use license::{
     FontLicense, LicenseType, LicenseValidator, PlatformRestriction, UsageRights, ValidationResult,
 };

@@ -29,9 +29,50 @@ pub const SPACE_ADVANCE: f32 = 0.25;
 /// Advance of the ideographic space (U+3000): one em, as the full-width kana and kanji
 pub const IDEOGRAPHIC_SPACE_ADVANCE: f32 = 1.0;
 
-/// SDF glyph data (1024 bytes for 32×32 f32)
+/// Which side of the contour a negative [`GlyphSdf::data`] value lies on
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdfSign {
+    /// Negative inside the glyph, positive outside, zero on the contour
+    NegativeInside,
+}
+
+/// Unit of the values in [`GlyphSdf::data`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdfUnit {
+    /// Distance in em, the unit of [`GlyphSdf::advance`] and the bounding box
+    Em,
+}
+
+/// Sign of every [`GlyphSdf`] this crate produces (the procedural generator and the outline rasteriser)
+pub const GLYPH_SDF_SIGN: SdfSign = SdfSign::NegativeInside;
+
+/// Unit of every [`GlyphSdf`] this crate produces
+pub const GLYPH_SDF_UNIT: SdfUnit = SdfUnit::Em;
+
+/// Half-width, in em, of the band around the contour that a coverage-style texture spans
+///
+/// A renderer that reads the field as coverage (contour at 0.5, larger inside, as most SDF text
+/// shaders do) maps a distance `d` to [`coverage_edge_value`]`(d) = 0.5 - d / (2 * SPREAD)`: the
+/// contour goes to 0.5, `SPREAD` em inside to 1, `SPREAD` em outside to 0. The value is larger than
+/// the deepest interior of every preset (the half pen width; `display_heavy` reaches 0.086 em), so
+/// no stroke interior saturates. Reading the raw distance as coverage without this map draws the
+/// far outside as the glyph and the glyph as empty
+pub const GLYPH_SDF_SPREAD_EM: f32 = 0.125;
+
+/// Map a [`GlyphSdf::data`] distance (em, negative inside) to the coverage convention
+/// (0.5 on the contour, 1 at [`GLYPH_SDF_SPREAD_EM`] inside, 0 at the same distance outside)
+///
+/// Not clamped: a consumer clamps or smooths around 0.5 as its shader does
+#[inline]
+#[must_use]
+pub fn coverage_edge_value(distance_em: f32) -> f32 {
+    0.5 - distance_em / (2.0 * GLYPH_SDF_SPREAD_EM)
+}
+
+/// SDF glyph data (`GLYPH_SDF_SIZE`² f32)
 pub struct GlyphSdf {
-    /// SDF values: positive = outside, negative = inside
+    /// Signed distance to the contour, in em ([`GLYPH_SDF_UNIT`]): negative inside, positive outside
+    /// ([`GLYPH_SDF_SIGN`]); a coverage-style renderer maps it with [`coverage_edge_value`]
     pub data: [f32; GLYPH_SDF_SIZE * GLYPH_SDF_SIZE],
     /// Advance width (em units) — horizontal spacing
     pub advance: f32,
