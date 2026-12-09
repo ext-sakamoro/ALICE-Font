@@ -8,5 +8,5 @@ export async function run() {
     fetch('./fixtures/letter.txt').then((r) => r.text()),
   ]);
   const r = build_page(new Uint8Array(font), text);
-  return { init_ms, font_bytes: font.byteLength, parse_ms: r[0], first_glyph_ms: r[1], total_ms: r[2], glyphs: r[3], inside_texels: r[4], checksum: r[5], min_em: r[6] };
+  return { on_main_thread: typeof document !== "undefined", init_ms, font_bytes: font.byteLength, parse_ms: r[0], first_glyph_ms: r[1], total_ms: r[2], glyphs: r[3], inside_texels: r[4], checksum: r[5], min_em: r[6] };
 }

@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>real-font-join</title><pre id="out" style="font:12px monospace;white-space:pre-wrap">running…</pre>
+<script type="module">
+// the letter built 3 times on the main thread, then 3 times on a fresh background thread each; every take is
+// posted to the serving Mac (phone_serve.mjs), which checks it against LETTER_CHECKSUM
+import { run } from './run.js';
+import { onBackgroundThread } from './thread.js';
+const TAKES = 3;
+const out = document.getElementById('out');
+const show = (s) => { out.textContent += '\n' + s; };
+const post = (body) => fetch('/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+out.textContent = navigator.userAgent;
+await post({ ua: navigator.userAgent });
+for (const thread of ['main', 'background']) {
+  for (let take = 1; take <= TAKES; take++) {
+    let v;
+    try { v = thread === 'main' ? { ok: true, r: await run() } : await onBackgroundThread(); } catch (err) { v = { ok: false, err: String(err) }; }
+    await post({ thread, take, ...v });
+    show(`${thread} ${take}: ` + (v.ok ? `first ${v.r.first_glyph_ms} ms, all ${v.r.glyphs} in ${v.r.total_ms} ms, checksum ${v.r.checksum}` : `error ${v.err}`));
+  }
+}
+await post({ done: true });
+show('done');
+</script>

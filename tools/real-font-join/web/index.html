@@ -1,4 +1,8 @@
 <!doctype html><meta charset="utf-8"><script type="module">
 import { run } from './run.js';
-window.result = run().then((r) => ({ ok: true, r }), (err) => ({ ok: false, err: String(err) }));
+import { onBackgroundThread } from './thread.js';
+const thread = new URLSearchParams(location.search).get('thread');
+window.result = thread === 'background'
+  ? onBackgroundThread()
+  : run().then((r) => ({ ok: true, r }), (err) => ({ ok: false, err: String(err) }));
 </script>

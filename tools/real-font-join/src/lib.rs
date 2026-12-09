@@ -16,7 +16,7 @@ use alice_sfnt::{Font, OutlineSink};
 pub const FLATTEN_STEPS: usize = 8;
 
 /// Checksum of the committed letter page (`fixtures/letter.txt` from `fixtures/letter-subset.ttf`),
-/// the same natively and on a page's main thread in the browser
+/// the same natively and in the browser, on the page's main thread and on a background thread
 pub const LETTER_CHECKSUM: u64 = 718_794_785;
 
 struct Flat {
@@ -259,7 +259,7 @@ mod tests {
         assert!(b.inside_texels > 0 && b.min_em < 0.0);
         assert_eq!(
             b.checksum, LETTER_CHECKSUM,
-            "the browser run (drive.mjs, main thread) gives this value"
+            "the browser runs (drive.mjs, main and background thread) give this value"
         );
         assert_eq!(
             build_page(LETTER_FONT, LETTER, || 0.0).unwrap().checksum,
