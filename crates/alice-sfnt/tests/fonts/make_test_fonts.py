@@ -1,12 +1,19 @@
 """Test fonts for alice-sfnt (tests/fonts/), made here from drawn shapes: no third-party font data.
 
-    uv run -q --no-project --with fonttools python3 crates/alice-sfnt/tests/fonts/make_test_fonts.py
+    uv run -q --no-project --with fonttools python3 crates/alice-sfnt/tests/fonts/make_test_fonts.py [--only transform]
 
 quad.ttf   TrueType: A (triangle, lines), O (four quadratic arcs), space (empty), comp (composite: A moved and
            scaled by 1/2, plus O), cmap formats 4 + 12 (U+1F600 -> O) + 14 (A+VS1 default, O+VS1 -> comp)
 cubic.otf  CFF: A (lines), O (four cubic arcs), space
 cubic2.otf CFF2: the same glyphs as cubic.otf
 pair.ttc   a collection of quad.ttf and cubic.otf
+transform.ttf TrueType composites beyond a 1/2 scale: rot (A rotated 30 degrees and moved), skew (A sheared in x
+           by 1/4 of y), nest (a composite of `inner`, itself A scaled by 1/2 and moved, scaled again by 3/4 and
+           moved, plus rot), and a short hmtx: the last two glyphs share one advance, so numberOfHMetrics is less
+           than the glyph count and their advance is the last entry's
+
+The first four were made with an earlier fontTools; regenerating them now changes their bytes (not their
+outlines), so `--only transform` writes transform.ttf alone and leaves them as committed.
 
 The outlines the tests expect are the shapes drawn below, written out in tests/oracle.rs by hand.
 """
@@ -95,6 +102,53 @@ def cff(cff2: bool) -> TTFont:
     return fb.font
 
 
+TRANSFORM_METRICS = {".notdef": (500, 0), "A": (600, 20), "rot": (900, 0), "skew": (800, 0), "inner": (500, 0),
+                     "nest": (1000, 0), "tail1": (444, 0), "tail2": (444, 0)}
+
+
+def transform() -> TTFont:
+    order = [".notdef", "A", "rot", "skew", "inner", "nest", "tail1", "tail2"]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    glyphs = {}
+    for name in (".notdef", "A", "tail1", "tail2"):
+        pen = TTGlyphPen(None)
+        draw_a(pen)
+        glyphs[name] = pen.glyph()
+    c30, s30 = 0.8660254037844386, 0.5
+    for name, parts in (
+        ("rot", [("A", (c30, s30, -s30, c30, 300, 100))]),
+        ("skew", [("A", (1, 0, 0.25, 1, 50, 0))]),
+        ("inner", [("A", (0.5, 0, 0, 0.5, 100, 50))]),
+    ):
+        pen = TTGlyphPen(glyphs)
+        for g, t in parts:
+            pen.addComponent(g, t)
+        glyphs[name] = pen.glyph()
+    pen = TTGlyphPen(glyphs)
+    pen.addComponent("inner", (0.75, 0, 0, 0.75, 200, 80))
+    pen.addComponent("rot", (1, 0, 0, 1, 0, 0))
+    glyphs["nest"] = pen.glyph()
+    fb.setupGlyf(glyphs)
+    fb.setupCharacterMap({ord("A"): "A", ord("R"): "rot", ord("S"): "skew", ord("I"): "inner", ord("N"): "nest",
+                          ord("x"): "tail1", ord("y"): "tail2"})
+    fb.setupHorizontalMetrics({g: TRANSFORM_METRICS[g] for g in order})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable(NAMES)
+    fb.setupOS2()
+    fb.setupPost()
+    return fb.font
+
+
+def check_transform(data: bytes):
+    # the properties the font is for, read back from the compiled bytes
+    f = TTFont(io.BytesIO(data))
+    assert f["hhea"].numberOfHMetrics < f["maxp"].numGlyphs, "hmtx is not short"
+    comps = {c.glyphName: c for c in f["glyf"]["rot"].components}
+    assert comps["A"].transform[0][1] != 0, "rot has no rotation"
+    assert f["glyf"]["inner"].isComposite() and "inner" in [c.glyphName for c in f["glyf"]["nest"].components]
+
+
 def save(font, name) -> bytes:
     buf = io.BytesIO()
     font.save(buf)
@@ -103,6 +157,12 @@ def save(font, name) -> bytes:
 
 
 def main():
+    import sys
+    t = save(transform(), "transform.ttf")
+    check_transform(t)
+    if sys.argv[1:] == ["--only", "transform"]:
+        print("transform.ttf", len(t))
+        return
     q = save(quad(), "quad.ttf")
     c = save(cff(False), "cubic.otf")
     save(cff(True), "cubic2.otf")

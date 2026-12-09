@@ -79,9 +79,9 @@ struct Counts {
 
 /// the pinned counts of the committed fonts (tests/fonts): a change is a change in a reader
 const COMMITTED: Counts = Counts {
-    faces: 5,
-    glyphs: 22,
-    lookups: 327_680,
+    faces: 6,
+    glyphs: 30,
+    lookups: 393_216,
     unsupported: 0,
     zero_lines_ours: 0,
     zero_lines_ref: 0,
