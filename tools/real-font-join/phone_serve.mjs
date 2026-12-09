@@ -1,6 +1,7 @@
 // serves web/ (and fixtures/) to a phone on the same network and checks what web/phone.html posts back:
 // each take must build all glyphs on the thread it was asked for and give LETTER_CHECKSUM (src/lib.rs)
-// usage: node phone_serve.mjs [port]   (run ./build_web.sh first; open http://<this machine>:<port>/phone.html)
+// usage: node phone_serve.mjs [port]   (run ./build_web.sh first; open http://<this machine>:<port>/phone.html,
+//   or /tier.html for the engine-tier variants of the field loop: web/pkg and web/pkg-simd)
 // exit 0 when 3 main + 3 background takes and 3 bench takes (same sum in wasm and JS) all pass, 1 on any failure, 2 when no result arrives in 10 min
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ const GLYPHS = new Set([...readFileSync(join(ROOT, 'fixtures/letter.txt'), 'utf8
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 const takes = [];
 const benches = [];
+const tiers = [];
 let bad = 0;
 const server = createServer((q, s) => {
   const p = new URL(q.url, 'http://x').pathname;
@@ -23,6 +25,18 @@ const server = createServer((q, s) => {
       const v = JSON.parse(body);
       if (v.ua) { console.log(JSON.stringify({ ua: v.ua })); return; }
       if (v.done) { finish(); return; }
+      if (v.tier) {
+        // web/tier.html: every variant computes the same total; one far from the others skipped work
+        const all = v.rows ? Object.entries(v.rows).flatMap(([k, r]) => r.map((x) => [k, x.sum])) : [];
+        const ref = all.length ? all[0][1] : NaN;
+        const off = all.filter(([, x]) => !(Math.abs(x - ref) <= 1e-3 * Math.abs(ref)));
+        const why = v.err ?? (all.length !== 15 ? `rows ${all.length} != 15` : off.length ? `sums differ: ${JSON.stringify(off)}` : null);
+        if (why) bad++;
+        tiers.push(v);
+        const ms = v.rows ? Object.fromEntries(Object.entries(v.rows).map(([k, r]) => [k, r.map((x) => Math.round(x.ms * 10) / 10)])) : {};
+        console.log(JSON.stringify({ tier: v.pkg, pass: !why, ...(why ? { why } : {}), reps: v.reps, ms }));
+        return;
+      }
       if (v.bench) {
         // the two loops compute the same sum (f32 in wasm, f64 in JS): a different sum means one skipped work
         const why = !(Math.abs(v.wasm_sum - v.js_sum) <= 1e-3 * v.js_sum) ? `sums differ: wasm ${v.wasm_sum}, js ${v.js_sum}` : null;
@@ -45,6 +59,12 @@ const server = createServer((q, s) => {
   s.end(readFileSync(f));
 });
 function finish() {
+  if (tiers.length) {
+    if (tiers.length !== 2) { console.error(`tier posts ${tiers.length} (want 2: pkg, pkg-simd)`); bad++; }
+    if (process.env.PHONE_RESULTS) writeFileSync(process.env.PHONE_RESULTS, JSON.stringify({ tiers }));
+    console.log(bad ? `FAIL: ${bad} failing` : 'PASS: 2 tier posts, 5 variants x 3 runs each, sums agree');
+    process.exit(bad ? 1 : 0);
+  }
   const n = (t) => takes.filter((v) => v.thread === t).length;
   if (n('main') !== 3 || n('background') !== 3 || benches.length !== 3) { console.error(`takes: main ${n('main')}, background ${n('background')}, bench ${benches.length} (want 3 + 3 + 3)`); bad++; }
   if (process.env.PHONE_RESULTS) writeFileSync(process.env.PHONE_RESULTS, JSON.stringify({ takes, benches }));

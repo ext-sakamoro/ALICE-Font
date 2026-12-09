@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>real-font-join tiers</title><pre id="out" style="font:12px monospace;white-space:pre-wrap">running…</pre>
+<script type="module">
+// web/tier.js with the wasm build without and with simd128; every row is posted to phone_serve.mjs
+import { tiers } from './tier.js';
+const out = document.getElementById('out');
+const post = (body) => fetch('/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+out.textContent = navigator.userAgent;
+await post({ ua: navigator.userAgent });
+for (const pkg of ['pkg', 'pkg-simd']) {
+  let v;
+  try { v = await tiers(pkg, 50); } catch (err) { v = { pkg, err: String(err) }; }
+  await post({ tier: true, ...v });
+  out.textContent += '\n' + JSON.stringify(v);
+}
+await post({ done: true });
+out.textContent += '\ndone';
+</script>

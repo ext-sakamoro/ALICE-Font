@@ -203,6 +203,44 @@ pub fn bench_field(reps: u32) -> f32 {
     sum
 }
 
+/// [`bench_field`] with the per-texel work in a small kernel the compiler keeps as its own function, so an
+/// engine that only optimizes small functions can optimize it; same sum as `bench_field`
+pub fn bench_field_kernel(reps: u32) -> f32 {
+    const N: usize = 64;
+    const S: usize = 64;
+    let mut xs = [0.0f32; S + 1];
+    let mut ys = [0.0f32; S + 1];
+    for k in 0..=S {
+        let a = k as f32 * std::f32::consts::TAU / S as f32;
+        xs[k] = 0.5 + 0.35 * a.cos();
+        ys[k] = 0.5 + 0.35 * a.sin();
+    }
+    let mut sum = 0.0f32;
+    for _ in 0..reps {
+        for r in 0..N {
+            for c in 0..N {
+                let (px, py) = ((c as f32 + 0.5) / N as f32, (r as f32 + 0.5) / N as f32);
+                sum += texel(px, py, &xs, &ys);
+            }
+        }
+    }
+    sum
+}
+
+/// the distance from (px, py) to the nearest of the segments xs[k]..xs[k + 1]
+#[inline(never)]
+fn texel(px: f32, py: f32, xs: &[f32; 65], ys: &[f32; 65]) -> f32 {
+    let mut best = f32::MAX;
+    for k in 0..64 {
+        let (ax, ay, bx, by) = (xs[k], ys[k], xs[k + 1], ys[k + 1]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        let (qx, qy) = (ax + t * dx - px, ay + t * dy - py);
+        best = best.min(qx * qx + qy * qy);
+    }
+    best.sqrt()
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::prelude::*;
@@ -231,11 +269,23 @@ mod web {
     pub fn bench_field_wasm(reps: u32) -> f32 {
         super::bench_field(reps)
     }
+    /// [`super::bench_field_kernel`] for the page
+    #[wasm_bindgen(js_name = bench_field_kernel)]
+    pub fn bench_field_kernel_wasm(reps: u32) -> f32 {
+        super::bench_field_kernel(reps)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kernel_loop_has_the_monolithic_loops_sum() {
+        for reps in [1, 3] {
+            assert_eq!(bench_field_kernel(reps).to_bits(), bench_field(reps).to_bits());
+        }
+    }
     use crate::subset::{drop_last_contour, subset_with};
 
     const QUAD: &[u8] = include_bytes!("../../../crates/alice-sfnt/tests/fonts/quad.ttf");
