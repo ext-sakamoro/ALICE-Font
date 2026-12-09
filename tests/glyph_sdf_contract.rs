@@ -5,8 +5,8 @@
 //! under 0.1 em deep, so no texel of most glyphs ever exceeds 0.5
 
 use alice_font::{
-    coverage_edge_value, glyph_dispatcher, GlyphGenerator, GlyphSdf, MetaFontParams, SdfSign,
-    SdfUnit, GLYPH_SDF_SIGN, GLYPH_SDF_SPREAD_EM, GLYPH_SDF_UNIT,
+    coverage_edge_value, glyph_dispatcher, GlyphGenerator, GlyphSdf, MetaFontParams, SdfRowOrder,
+    SdfSign, SdfUnit, GLYPH_SDF_ROW0, GLYPH_SDF_SIGN, GLYPH_SDF_SPREAD_EM, GLYPH_SDF_UNIT,
 };
 
 const N: usize = alice_font::glyph::GLYPH_SDF_SIZE;
@@ -102,4 +102,58 @@ fn every_preset_interior_maps_inside_without_saturating() {
         }
     }
     assert!(compared >= 7 * 10, "compared {compared} glyphs");
+}
+
+/// inside texels in the bottom quarter of the rows and in the top quarter, row 0 taken as the bottom
+fn bottom_and_top_ink(g: &GlyphSdf) -> (usize, usize) {
+    let n = alice_font::glyph::GLYPH_SDF_SIZE;
+    let q = n / 4;
+    let count = |rows: core::ops::Range<usize>| {
+        rows.flat_map(|r| g.data[r * n..(r + 1) * n].iter())
+            .filter(|&&d| d < 0.0)
+            .count()
+    };
+    (count(0..q), count(n - q..n))
+}
+
+/// Rows run bottom-up (row 0 = bbox_min.y): checked on glyphs whose top differs from their bottom
+/// on purpose, so a renderer or producer that flips the rows fails here
+#[test]
+fn rows_run_from_the_bottom_of_the_glyph_up() {
+    assert_eq!(GLYPH_SDF_ROW0, SdfRowOrder::BottomUp);
+    let mut compared = 0usize;
+    for (name, params) in presets() {
+        // 上: the long horizontal stroke at the bottom; 了: the horizontal stroke at the top
+        // (下 has no skeleton yet)
+        let up =
+            glyph_dispatcher::generate('上', &params).unwrap_or_else(|e| panic!("{name} 上: {e}"));
+        let down =
+            glyph_dispatcher::generate('了', &params).unwrap_or_else(|e| panic!("{name} 了: {e}"));
+        let (ub, ut) = bottom_and_top_ink(&up);
+        let (db, dt) = bottom_and_top_ink(&down);
+        assert!(
+            ub > ut,
+            "{name} 上: bottom rows {ub} inside texels, top rows {ut}"
+        );
+        assert!(
+            dt > db,
+            "{name} 了: top rows {dt} inside texels, bottom rows {db}"
+        );
+        compared += 2;
+    }
+    // the outline rasteriser: ink only in the lower half of the em
+    let square = alice_font::outline::OutlineGlyph {
+        codepoint: 'x',
+        contours: vec![vec![[0.1, 0.0], [0.9, 0.0], [0.9, 0.3], [0.1, 0.3]]],
+        advance: 1.0,
+    };
+    let g = alice_font::outline::rasterize(&square).expect("rasterises");
+    let (b, t) = bottom_and_top_ink(&g);
+    assert!(b > 0 && t == 0, "outline: bottom rows {b}, top rows {t}");
+    compared += 1;
+    assert_eq!(
+        compared,
+        2 * presets().len() + 1,
+        "compared {compared} glyphs"
+    );
 }

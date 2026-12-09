@@ -126,8 +126,8 @@ pub use glyph::cjk_strokes::{add_cjk_stroke, CjkStrokeType, StrokePlacement};
 pub use glyph::dispatcher::{self as glyph_dispatcher, GlyphCategory};
 pub use glyph::helpers::KAPPA;
 pub use glyph::{
-    coverage_edge_value, GlyphError, GlyphGenerator, GlyphSdf, SdfSign, SdfUnit, GLYPH_SDF_SIGN,
-    GLYPH_SDF_SPREAD_EM, GLYPH_SDF_UNIT,
+    coverage_edge_value, GlyphError, GlyphGenerator, GlyphSdf, SdfRowOrder, SdfSign, SdfUnit,
+    GLYPH_SDF_ROW0, GLYPH_SDF_SIGN, GLYPH_SDF_SPREAD_EM, GLYPH_SDF_UNIT,
 };
 pub use license::{
     FontLicense, LicenseType, LicenseValidator, PlatformRestriction, UsageRights, ValidationResult,

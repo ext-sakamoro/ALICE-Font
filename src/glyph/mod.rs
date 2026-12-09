@@ -78,6 +78,19 @@ pub enum SdfUnit {
     Em,
 }
 
+/// Which way the rows of [`GlyphSdf::data`] run
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdfRowOrder {
+    /// Row 0 is the bottom of the tile ([`GlyphSdf::bbox_min`]`.y`) and rows go up (em y grows),
+    /// so `data[row * GLYPH_SDF_SIZE + col]` lies at em y increasing with `row`. A renderer whose
+    /// pixel rows grow downward (most screens and textures) samples row `GLYPH_SDF_SIZE - 1` at
+    /// its top row; reading row 0 at the top draws the glyph upside down
+    BottomUp,
+}
+
+/// Row order of every [`GlyphSdf`] this crate produces
+pub const GLYPH_SDF_ROW0: SdfRowOrder = SdfRowOrder::BottomUp;
+
 /// Sign of every [`GlyphSdf`] this crate produces (the procedural generator and the outline rasteriser)
 pub const GLYPH_SDF_SIGN: SdfSign = SdfSign::NegativeInside;
 
@@ -107,7 +120,8 @@ pub fn coverage_edge_value(distance_em: f32) -> f32 {
 /// SDF glyph data (`GLYPH_SDF_SIZE`² f32)
 pub struct GlyphSdf {
     /// Signed distance to the contour, in em ([`GLYPH_SDF_UNIT`]): negative inside, positive outside
-    /// ([`GLYPH_SDF_SIGN`]); a coverage-style renderer maps it with [`coverage_edge_value`]
+    /// ([`GLYPH_SDF_SIGN`]); a coverage-style renderer maps it with [`coverage_edge_value`];
+    /// row 0 is the bottom of the tile ([`GLYPH_SDF_ROW0`])
     pub data: [f32; GLYPH_SDF_SIZE * GLYPH_SDF_SIZE],
     /// Advance width (em units) — horizontal spacing
     pub advance: f32,
