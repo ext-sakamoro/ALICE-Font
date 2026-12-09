@@ -13,8 +13,11 @@
 //! Author: Moroya Sakamoto
 
 use image::{ImageBuffer, Luma};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, MetadataProvider};
 use std::path::PathBuf;
-use ttf_parser::{Face, OutlineBuilder};
 
 const SIZE: u32 = 256;
 const MARGIN: f32 = 0.08; // 8% margin around glyph
@@ -32,8 +35,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let font_path = manifest.join("data").join("NotoSansJP-Regular.ttf");
     let font_data = std::fs::read(&font_path)?;
-    let face = Face::parse(&font_data, 0)?;
-    println!("Loaded {} ({} glyphs)", font_path.display(), face.number_of_glyphs());
+    let face = FontRef::new(&font_data)?;
+    println!(
+        "Loaded {} ({} glyphs)",
+        font_path.display(),
+        face.maxp()?.num_glyphs()
+    );
 
     let out_dir = manifest.join("out");
     std::fs::create_dir_all(&out_dir)?;
@@ -48,15 +55,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn render_char(face: &Face, ch: char) -> ImageBuffer<Luma<u8>, Vec<u8>> {
+fn render_char(face: &FontRef<'_>, ch: char) -> ImageBuffer<Luma<u8>, Vec<u8>> {
     let mut img = ImageBuffer::<Luma<u8>, Vec<u8>>::from_pixel(SIZE, SIZE, Luma([0]));
-    let Some(glyph_id) = face.glyph_index(ch) else {
+    let Some(glyph_id) = face.charmap().map(ch) else {
         eprintln!("  glyph not found for U+{:04X}", ch as u32);
         return img;
     };
 
     let mut builder = PathBuilder::new();
-    if face.outline_glyph(glyph_id, &mut builder).is_none() {
+    let drawn = face.outline_glyphs().get(glyph_id).map(|g| {
+        g.draw(
+            DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+            &mut builder,
+        )
+    });
+    if !matches!(drawn, Some(Ok(_))) {
         eprintln!("  no outline for U+{:04X}", ch as u32);
         return img;
     }
@@ -79,13 +92,15 @@ fn render_char(face: &Face, ch: char) -> ImageBuffer<Luma<u8>, Vec<u8>> {
 
     // Rasterize by even-odd rule on each scanline.
     for py in 0..SIZE {
-        // Transform pixel y to glyph y (note: ttf-parser uses y-up; image is y-down).
+        // Transform pixel y to glyph y (note: font units are y-up; image is y-down).
         let py_f = py as f32 + 0.5;
         let gy = gy1 - ((py_f - oy) / scale);
         let mut crossings = builder.scanline_crossings(gy);
         crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         for win in crossings.chunks(2) {
-            if win.len() < 2 { break; }
+            if win.len() < 2 {
+                break;
+            }
             let gx_l = win[0];
             let gx_r = win[1];
             let px_l = (gx_l - gx0) * scale + ox;
@@ -110,7 +125,11 @@ struct PathBuilder {
 
 impl PathBuilder {
     fn new() -> Self {
-        Self { contours: Vec::new(), cur: Vec::new(), last: (0.0, 0.0) }
+        Self {
+            contours: Vec::new(),
+            cur: Vec::new(),
+            last: (0.0, 0.0),
+        }
     }
 
     fn bbox(&self) -> Option<(f32, f32, f32, f32)> {
@@ -157,7 +176,13 @@ impl PathBuilder {
         }
     }
 
-    fn subdivide_quad(&self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), n: usize) -> Vec<(f32, f32)> {
+    fn subdivide_quad(
+        &self,
+        p0: (f32, f32),
+        p1: (f32, f32),
+        p2: (f32, f32),
+        n: usize,
+    ) -> Vec<(f32, f32)> {
         let mut out = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let t = i as f32 / n as f32;
@@ -169,20 +194,33 @@ impl PathBuilder {
         out
     }
 
-    fn subdivide_cubic(&self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), n: usize) -> Vec<(f32, f32)> {
+    fn subdivide_cubic(
+        &self,
+        p0: (f32, f32),
+        p1: (f32, f32),
+        p2: (f32, f32),
+        p3: (f32, f32),
+        n: usize,
+    ) -> Vec<(f32, f32)> {
         let mut out = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let t = i as f32 / n as f32;
             let u = 1.0 - t;
-            let x = u*u*u*p0.0 + 3.0*u*u*t*p1.0 + 3.0*u*t*t*p2.0 + t*t*t*p3.0;
-            let y = u*u*u*p0.1 + 3.0*u*u*t*p1.1 + 3.0*u*t*t*p2.1 + t*t*t*p3.1;
+            let x = u * u * u * p0.0
+                + 3.0 * u * u * t * p1.0
+                + 3.0 * u * t * t * p2.0
+                + t * t * t * p3.0;
+            let y = u * u * u * p0.1
+                + 3.0 * u * u * t * p1.1
+                + 3.0 * u * t * t * p2.1
+                + t * t * t * p3.1;
             out.push((x, y));
         }
         out
     }
 }
 
-impl OutlineBuilder for PathBuilder {
+impl OutlinePen for PathBuilder {
     fn move_to(&mut self, x: f32, y: f32) {
         self.flush();
         self.cur.push((x, y));

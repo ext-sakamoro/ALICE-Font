@@ -7,7 +7,7 @@ license = "LicenseRef-Proprietary"
 publish = false
 
 [dependencies]
-ttf-parser = "0.21"
+skrifa = "0.50"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [package.metadata.alice]

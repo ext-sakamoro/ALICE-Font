@@ -15,5 +15,6 @@ categories = ["no-std", "parser-implementations", "graphics"]
 default = []
 
 [dev-dependencies]
-# the reference the differential test compares outlines and lookups against, on valid fonts only
-ttf-parser = "0.25"
+# the reference the differential test compares against, on valid fonts only: its raw tables (read-fonts) for
+# glyf / hmtx / cmap, its outline layer for CFF / CFF2 charstrings
+skrifa = "0.50"

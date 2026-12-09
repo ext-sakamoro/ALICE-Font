@@ -48,6 +48,8 @@ All notable changes to ALICE-Font will be documented in this file.
 
 ### Changed
 - `Cargo.lock` の serde / serde_core / serde_derive を 1.0.229 から 1.0.230 に上げた (1.0.229 が上流で取り下げられた、lock のみ)
+- `alice-sfnt` の差分試験の参照を ttf-parser (保守終了、RUSTSEC-2026-0192) から read-fonts の生の表 (glyf の点と flag・合成字の部品・hmtx・cmap の subtable) と skrifa (CFF / CFF2 の charstring) に替えた 点から区間を作る規則 (暗黙の中点・曲線外の点から始まる輪郭・1 点の輪郭) は試験の中に書き、手で組んだ輪郭の単体試験 7 本で固定 合成字は部品の座標系で中点を取ってから配置する (OpenType の規則どおり) 同じ点へ戻る線と描かない輪郭は両側で数えて落とし、同梱の font での件数を試験が固定する (件数が変われば fail) 旧参照で要った調整の件数 (空の bounding box 4 / cmap の glyph 0 が 5 / cubic2.otf を描けない 4 等) は試験に基準として残し、新参照ではどれも調整にならない desktop の system font 1 組 (792 face / 2,408,382 字形 / 51,904,512 回の cmap 参照) で差 0 `tools/render-ref` も skrifa に替え、5 字の出力 PNG が旧版と byte 一致 lock から ttf-parser が消えた
+- `alice-sfnt` の暗黙の中点の単体試験を、2 つの曲線外の点の y が違う形にした (y を誤る中点の変異が全試験を通っていた)
 - `Cargo.lock` の serde_json を 1.0.154 から 1.0.157 に上げた (RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659、cargo-deny が red、lock のみ)
 - 依存: alice-zip 0.12 (展開は上限付きだけ) この crate は `law_id::LawIdHasher` だけを使い、0.12 で変わっていないので code の変更なし
 - 依存 `alice-sdf` (feature `sdf`) を crates.io の 2 系から ALICE-SDF の `branch = "main"` + version 7 に替えた 使う API (`prelude::Sdf2dNode` の Bezier、`sdf2d::eval_2d`) は 7 でも同じで、`cargo test --features sdf` の試験 (解析解の oracle を含む) は変わらず通る ALICE-SDF の main は LicenseRef-Proprietary なので deny.toml の license の例外に alice-sdf を足した
