@@ -227,14 +227,15 @@ fn coverage_of(all: &[Chord], [px0, py0, px1, py1]: [f64; 4]) -> f64 {
         for k in 0..active.len() {
             winding += active[k].3;
             if winding != 0 {
-                if let Some(next) = active.get(k + 1) {
-                    let (lo, hi) = (active[k], next);
-                    // straight chords that stay on one side of each pixel edge: the clamped heights are
-                    // linear across the slab, so the area is the trapezoid of the end heights
-                    let h_a = clamp(hi.1) - clamp(lo.1);
-                    let h_b = clamp(hi.2) - clamp(lo.2);
-                    area += 0.5 * (h_a + h_b) * (xb - xa);
-                }
+                let lo = active[k];
+                // the chord that closes this stretch; when there is none here, it is one of the chords dropped
+                // for lying wholly at or above the pixel's top, so the stretch reaches the top
+                let (top_a, top_b) = active.get(k + 1).map_or((py1, py1), |hi| (hi.1, hi.2));
+                // straight chords that stay on one side of each pixel edge: the clamped heights are linear
+                // across the slab, so the area is the trapezoid of the end heights
+                let h_a = clamp(top_a) - clamp(lo.1);
+                let h_b = clamp(top_b) - clamp(lo.2);
+                area += 0.5 * (h_a + h_b) * (xb - xa);
             }
         }
     }
@@ -370,6 +371,17 @@ mod tests {
             RefSegment::Line([0.0, 0.3], [0.0, 0.2]),
         ]];
         assert!((pixel_coverage(&s, PX, 1) - 0.1).abs() < 1e-15);
+    }
+
+    #[test]
+    fn a_shape_whose_top_lies_above_the_pixel_fills_the_pixel_to_its_top() {
+        // every chord of the top edge lies above the pixel (dropped from the walk): the fill still reaches
+        // the pixel's top; with the bottom edge inside the pixel the coverage is the part above it
+        let c = [rect(-1.0, 0.4, 2.0, 5.0)];
+        assert!((pixel_coverage(&c, PX, 1) - 0.6).abs() < 1e-15);
+        // and a top edge exactly on the pixel's top
+        let c = [rect(-1.0, 0.4, 2.0, 1.0)];
+        assert!((pixel_coverage(&c, PX, 1) - 0.6).abs() < 1e-15);
     }
 
     #[test]
