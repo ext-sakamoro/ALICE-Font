@@ -51,8 +51,10 @@ fn bytes_that_are_not_a_font_are_a_parse_error() {
     }
 }
 
-/// The font with the format field of every Unicode `cmap` subtable set to `format` (nothing else changes; the
-/// table directory's checksums are not verified by the reader)
+/// The font with the format field of every Unicode `cmap` subtable set to `format`, and its encoding record
+/// moved to platform 0 / encoding 4 (Unicode, full repertoire) so the reader treats the subtable as a Unicode
+/// map whatever the format (the subset's only record is 3 / 10, which the reader takes only in format 12 or 13
+/// and would skip in any other); the table directory's checksums are not verified by the reader
 fn with_cmap_format(format: u16) -> Vec<u8> {
     let mut b = FONT.to_vec();
     let be16 = |b: &[u8], at: usize| usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
@@ -72,6 +74,7 @@ fn with_cmap_format(format: u16) -> Vec<u8> {
             let at = cmap + be32(&b, rec + 4);
             if be16(&b, at) != 14 {
                 b[at..at + 2].copy_from_slice(&format.to_be_bytes());
+                b[rec..rec + 4].copy_from_slice(&[0, 0, 0, 4]);
                 patched += 1;
             }
         }
