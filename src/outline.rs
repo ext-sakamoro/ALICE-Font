@@ -204,16 +204,13 @@ impl core::fmt::Display for OutlinePackError {
 
 impl core::error::Error for OutlinePackError {}
 
-/// `glyph` within `max_points` points and `max_contours` contours (and at least one contour of 3 points)
+/// `glyph` within `max_points` points and `max_contours` contours
 fn check_limits(
     glyph: &OutlineGlyph,
     max_points: usize,
     max_contours: usize,
 ) -> Result<(), OutlinePackError> {
     let points = glyph.total_points();
-    if glyph.contours.is_empty() || points < 3 {
-        return Err(OutlinePackError::Empty);
-    }
     if points > max_points {
         return Err(OutlinePackError::TooManyPoints {
             ch: glyph.codepoint,
@@ -353,6 +350,10 @@ impl OutlineGlyphPayload {
 pub fn pack_outline_for_shader(
     outline: &OutlineGlyph,
 ) -> Result<OutlineGlyphPayload, OutlinePackError> {
+    // a single glyph drawn alone needs a shape (a text may hold a space: see MultiOutlineGlyphPayload::new)
+    if outline.contours.is_empty() || outline.total_points() < 3 {
+        return Err(OutlinePackError::Empty);
+    }
     check_limits(outline, OUTLINE_MAX_POINTS, OUTLINE_MAX_CONTOURS)?;
     Ok(OutlineGlyphPayload {
         glyph: outline.clone(),
@@ -464,7 +465,8 @@ impl MultiOutlineGlyphPayload {
     /// # Errors
     /// [`OutlinePackError::NoGlyph`] when there is no glyph, [`OutlinePackError::LayoutLength`] when the layout
     /// does not hold one entry per glyph, and the first glyph past [`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] /
-    /// [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`] (or empty) as [`OutlinePackError`] (nothing is cut)
+    /// [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`] as [`OutlinePackError`] (nothing is cut); a glyph without contours
+    /// (a space) is placed and draws nothing
     pub fn new(
         glyphs: Vec<OutlineGlyph>,
         layout: Vec<OutlineGlyphLayout>,
@@ -651,8 +653,8 @@ fn write_glyph_contour_infos_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
 ///
 /// # Errors
 /// [`OutlinePackError::NoGlyph`] when no char of the text has an outline; a glyph past the per-glyph block
-/// ([`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] / [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`]) or empty as
-/// [`OutlinePackError`] (nothing is cut: fit such a glyph to the block first)
+/// ([`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] / [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`]) as [`OutlinePackError`]
+/// (nothing is cut: fit such a glyph to the block first); a space (no contours) is placed and draws nothing
 pub fn pack_outline_string(
     text: &str,
     provider: impl Fn(char) -> Option<OutlineGlyph>,
@@ -1107,5 +1109,31 @@ mod tests {
             pack_outline_for_shader(&at).map(|p| p.to_std140_bytes().len()),
             Ok(OUTLINE_UBO_SIZE)
         );
+    }
+
+    /// a text with a space packs: the space (no contours) advances and draws nothing (0.9.0 first refused it as
+    /// Empty, which broke every paragraph with a space)
+    #[test]
+    fn a_text_with_a_space_packs() {
+        let three = sample_three();
+        let space = OutlineGlyph {
+            codepoint: ' ',
+            contours: vec![],
+            advance: 0.25,
+        };
+        let text = pack_outline_string("三 三", |c| {
+            if c == ' ' {
+                Some(space.clone())
+            } else {
+                Some(three.clone())
+            }
+        })
+        .expect("a space packs");
+        assert_eq!(text.glyph_count(), 3);
+        assert_eq!(text.glyphs()[1].contour_count(), 0);
+        assert!((text.total_advance() - 2.25).abs() < 1e-6);
+        let chunk = &text.to_std140_ubo_chunks()[0];
+        let meta = MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE;
+        assert_eq!(&chunk[meta + 16 + 4..meta + 16 + 8], &0.0f32.to_le_bytes());
     }
 }

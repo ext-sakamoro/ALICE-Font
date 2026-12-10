@@ -9,7 +9,7 @@ All notable changes to ALICE-Font will be documented in this file.
 版: `alice-font` 0.8.0 → 0.9.0
 
 - **Breaking:** 輪郭の shader に詰める時、per-glyph の枠を超える字を黙って切らない これまで `MultiOutlineGlyphPayload::to_std140_ubo_chunks` は 384 点を超えた点と 16 本を超えた輪郭を捨て、`OutlineGlyphPayload::to_std140_bytes` は 256 点 / 16 本を超えた分を捨てていた (BIZ UDPGothic の 機 熱 態 総 など各太さ 79 字が 384 点を超え、画が欠けて描かれた) 枠を超える字は詰める時に `OutlinePackError` (`TooManyPoints { ch, points, max }` / `TooManyContours { ch, contours, max }` / `Empty` / `NoGlyph` / `LayoutLength`) で返し、作った payload は必ず全部の点と輪郭を持つ
-  - `pack_outline_string` は `Result<MultiOutlineGlyphPayload, OutlinePackError>` (これまで `Option`、全字が無ければ `NoGlyph`)
+  - `pack_outline_string` は `Result<MultiOutlineGlyphPayload, OutlinePackError>` (これまで `Option`、全字が無ければ `NoGlyph`、空白 (輪郭の無い字) はこれまでどおり送りだけ進めて何も描かない)
   - `pack_outline_for_shader` は `Result<OutlineGlyphPayload, OutlinePackError>` (これまで `Option`、空の輪郭は `Empty`)
   - `MultiOutlineGlyphPayload` / `OutlineGlyphPayload` の field を非公開にした (枠を超える payload を作れないように) 作るのは `MultiOutlineGlyphPayload::new(glyphs, layout, total_advance) -> Result` か上の 2 関数、読むのは `glyphs()` / `layout()` / `total_advance()` / `glyph()` / `bounding_box()`
 - **Breaking:** `MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH` を 16 → 24 (疊 20 / 鰻 19 / 鰹 17 / 鱗 17 が 16 を超えていた) chunk は 13,392 → 13,904 byte (WebGL2 の最小 16,384 以内)、shader (`analytical_multi_outline` と `analytical_lattice_outline` の vert / frag) の定数も 24 shader は glyph の実際の輪郭数で loop を抜けるので、普通の字の費用は変わらない 刻印の種類は `alice-font/std140/multi-outline/v2` (v1 の chunk は別の並びなので v2 としては読まない、v1 の file は v1 の種類でだけ読める、試験 `the_old_multi_outline_form_is_refused_as_the_moved_layout`)
