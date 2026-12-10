@@ -852,14 +852,14 @@ command -v python >/dev/null 2>&1 || python() { python3 "$@"; }
 step "ci.yml / fmt: Check formatting"
 (
   gh_step ci.yml.fmt
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo fmt -- --check )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo fmt -- --check )
 )
 
 step "ci.yml / layout-wasm: Check wasmtime runs"
 (
   gh_step ci.yml.layout-wasm
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   echo "$HOME/.wasmtime-v49.0.2" >> "$GITHUB_PATH"
   "$HOME/.wasmtime-v49.0.2/wasmtime" --version
 )
@@ -869,81 +869,81 @@ step "ci.yml / clippy: Clippy (default features, all targets)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo clippy --workspace --all-targets -- -D warnings )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo clippy --workspace --all-targets -- -D warnings )
 )
 
 step "ci.yml / clippy: Clippy (full native feature set, all targets)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo clippy --workspace --features "$NATIVE_FEATURES" --all-targets -- -D warnings )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo clippy --workspace --features "$NATIVE_FEATURES" --all-targets -- -D warnings )
 )
 
 step "ci.yml / clippy: Clippy (library code, float transcendentals forbidden; default)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt" CLIPPY_CONF_DIR=".github/clippy-lib"; cargo clippy --lib -- -D warnings )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference" CLIPPY_CONF_DIR=".github/clippy-lib"; cargo clippy --lib -- -D warnings )
 )
 
 step "ci.yml / clippy: Clippy (library code, float transcendentals forbidden; std,ffi,serde)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt" CLIPPY_CONF_DIR=".github/clippy-lib"; cargo clippy --lib --features "std,ffi,serde" -- -D warnings )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference" CLIPPY_CONF_DIR=".github/clippy-lib"; cargo clippy --lib --features "std,ffi,serde" -- -D warnings )
 )
 
 step "ci.yml / clippy: Clippy (library code, float transcendentals forbidden; sdf)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt" CLIPPY_CONF_DIR=".github/clippy-lib"; cargo clippy --lib --features sdf -- -D warnings )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference" CLIPPY_CONF_DIR=".github/clippy-lib"; cargo clippy --lib --features sdf -- -D warnings )
 )
 
 step "ci.yml / clippy: Clippy lib gate (regenerate check + canary)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/clippy_lib_gate.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/clippy_lib_gate.py )
 )
 
 step "ci.yml / clippy: Clippy lib gate (tests)"
 (
   gh_step ci.yml.clippy
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/test_clippy_lib_gate.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/test_clippy_lib_gate.py )
 )
 
 step "ci.yml / clippy: API boundary (tests)"
 (
   gh_step ci.yml.clippy
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/test_api_boundary.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/test_api_boundary.py )
 )
 
 step "ci.yml / clippy: API boundary (rustdoc JSON, every item decided)"
 (
   gh_step ci.yml.clippy
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/api_boundary.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/api_boundary.py )
 )
 
 step "ci.yml / pyo3: Clippy (library code, float transcendentals forbidden; all features incl. pyo3)"
 (
   gh_step ci.yml.pyo3
 relint
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt" CLIPPY_CONF_DIR=".github/clippy-lib"; PYO3_PYTHON="$(command -v python3)" cargo clippy --lib --all-features -- -D warnings )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference" CLIPPY_CONF_DIR=".github/clippy-lib"; PYO3_PYTHON="$(command -v python3)" cargo clippy --lib --all-features -- -D warnings )
 )
 
 step "ci.yml / pyo3: Python binding tests (runner python3)"
 (
   gh_step ci.yml.pyo3
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/test_python_bindings.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/test_python_bindings.py )
 )
 
 step "ci.yml / pyo3: Upstream previous identifiers (test, then whole-list uses only)"
 (
   gh_step ci.yml.pyo3
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   python3 scripts/test_upstream_previous_ids_check.py
   python3 scripts/upstream_previous_ids_check.py
 )
@@ -952,51 +952,51 @@ step "ci.yml / pyo3: Upstream previous identifiers (test, then whole-list uses o
 step "ci.yml / pyo3: Identifier moves (tests)"
 (
   gh_step ci.yml.pyo3
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/test_id_move_check.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/test_id_move_check.py )
 )
 
 step "ci.yml / pyo3: Identifier moves"
 (
   gh_step ci.yml.pyo3
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; python3 scripts/id_move_check.py )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; python3 scripts/id_move_check.py )
 )
 
 step "ci.yml / build: Build (sdf feature = alice-sdf bridge)"
 (
   gh_step ci.yml.build
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo check --workspace --features sdf )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo check --workspace --features sdf )
 )
 
 step "ci.yml / build: Build (no_std, host)"
 (
   gh_step ci.yml.build
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo check --workspace --no-default-features )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo check --workspace --no-default-features )
 )
 
 step "ci.yml / build: Build (no_std, bare-metal thumbv7em-none-eabihf)"
 (
   gh_step ci.yml.build
 grep -q '^thumbv7em-none-eabihf$' <<<"$(rustup target list --installed)" || rustup target add thumbv7em-none-eabihf
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo check --lib --no-default-features --target thumbv7em-none-eabihf )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo check --lib --no-default-features --target thumbv7em-none-eabihf )
 )
 
 step "ci.yml / feature-powerset: Powerset (std + {ffi, serde} depth 2)"
 (
   gh_step ci.yml.feature-powerset
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo hack check --lib --feature-powerset --depth 2 --exclude-features pyo3,sdf --features std )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo hack check --lib --feature-powerset --depth 2 --exclude-features pyo3,sdf --features std )
 )
 
 step "ci.yml / doc: Doc (full native feature set)"
 (
   gh_step ci.yml.doc
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt" RUSTDOCFLAGS="-Dwarnings"; cargo doc --no-deps --features "$NATIVE_FEATURES" )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference" RUSTDOCFLAGS="-Dwarnings"; cargo doc --no-deps --features "$NATIVE_FEATURES" )
 )
 
 step "ci.yml / float-environment: run_tests.sh and build configuration guard (tests, then check)"
 (
   gh_step ci.yml.float-environment
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   PY=$(command -v python3 || command -v python)
   "$PY" scripts/test_run_tests.py
   "$PY" scripts/test_build_config_guard.py
@@ -1009,7 +1009,7 @@ step "ci.yml / float-environment: Shared files equal ALICE-Law's table"
 (
   gh_step ci.yml.float-environment
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   PY=$(command -v python3 || command -v python)
   "$PY" scripts/test_shared_files.py
   scripts/shared_files.sh
@@ -1020,7 +1020,7 @@ step "ci.yml / float-environment: Effective rustc flags (default, full native fe
 (
   gh_step ci.yml.float-environment
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   python3 scripts/build_flags_check.py -- cargo check --release --lib
   python3 scripts/build_flags_check.py -- cargo check --release --lib --features "$NATIVE_FEATURES"
   python3 scripts/build_flags_check.py -- cargo check --release --lib --no-default-features
@@ -1030,19 +1030,19 @@ step "ci.yml / float-environment: Effective rustc flags (default, full native fe
 step "ci.yml / msrv: Check (default features)"
 (
   gh_step ci.yml.msrv
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo +1.87.0 check -p alice-font )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo +1.87.0 check -p alice-font )
 )
 
 step "ci.yml / msrv: Check (full native feature set)"
 (
   gh_step ci.yml.msrv
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo +1.87.0 check -p alice-font --features "std,ffi,serde" )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo +1.87.0 check -p alice-font --features "std,ffi,serde" )
 )
 
 step "ci.yml / msrv: Check (no_std, no default features)"
 (
   gh_step ci.yml.msrv
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo +1.87.0 check -p alice-font --no-default-features )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo +1.87.0 check -p alice-font --no-default-features )
 )
 
 step "ci.yml / actionlint: actionlint"
@@ -1225,31 +1225,31 @@ fi
 step "ci.yml / test: Test (default features = std)"
 (
   gh_step ci.yml.test
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo test --workspace )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo test --workspace )
 )
 
 step "ci.yml / test: Test (full native feature set)"
 (
   gh_step ci.yml.test
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo test --workspace --features "$NATIVE_FEATURES" )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo test --workspace --features "$NATIVE_FEATURES" )
 )
 
 step "ci.yml / test: Test (release profile, full native feature set)"
 (
   gh_step ci.yml.test
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo test --workspace --release --features "$NATIVE_FEATURES" )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo test --workspace --release --features "$NATIVE_FEATURES" )
 )
 
 step "ci.yml / test: Test (real-font join tool)"
 (
   gh_step ci.yml.test
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo test --release --locked --manifest-path tools/real-font-join/Cargo.toml )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo test --release --locked --manifest-path tools/real-font-join/Cargo.toml )
 )
 
 step "ci.yml / raster-bits: Outline raster oracles and output digest"
 (
   gh_step ci.yml.raster-bits
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo test --test outline_raster )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo test --test outline_raster )
 )
 
 step "ci.yml / layout-wasm: Layout oracles and corpus digest via wasmtime"
@@ -1258,7 +1258,7 @@ step "ci.yml / layout-wasm: Layout oracles and corpus digest via wasmtime"
 grep -q '^wasm32-wasip1$' <<<"$(rustup target list --installed)" || rustup target add wasm32-wasip1
 grep -q '^wasm32-wasip1$' <<<"$(rustup target list --installed)" || rustup target add wasm32-wasip1
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt" CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference" CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime"
   set -euo pipefail
   out=$(cargo test --target wasm32-wasip1 --test layout_oracle 2>&1 | tee /dev/stderr)
   # the digest test must have run there, not been filtered away
@@ -1269,14 +1269,14 @@ grep -q '^wasm32-wasip1$' <<<"$(rustup target list --installed)" || rustup targe
 step "ci.yml / build: Test (sdf feature = Font → alice-sdf contract oracle)"
 (
   gh_step ci.yml.build
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; cargo test --workspace --features sdf --test analytic_oracle )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; cargo test --workspace --features sdf --test analytic_oracle )
 )
 
 step "ci.yml / float-environment: Float environment (debug and release)"
 (
   gh_step ci.yml.float-environment
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   scripts/run_tests.sh float_environment=2 -- cargo test --test float_environment
   scripts/run_tests.sh float_environment=2 -- cargo test --release --test float_environment
 )
@@ -1285,20 +1285,20 @@ step "ci.yml / float-environment: Float environment (debug and release)"
 step "ci.yml / float-environment: Semantics identifier reproduces (goldens + fold) and the Law stamp round-trips"
 (
   gh_step ci.yml.float-environment
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; scripts/run_tests.sh semantics_golden=10,font_semantics_id=9,law_stamp=8,previous_id_artifacts=4 -- cargo test --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; scripts/run_tests.sh semantics_golden=10,font_semantics_id=9,law_stamp=8,previous_id_artifacts=4 -- cargo test --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
 )
 
 step "ci.yml / float-environment: Semantics identifier reproduces under the release profile (goldens + fold, Law stamp)"
 (
   gh_step ci.yml.float-environment
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"; scripts/run_tests.sh semantics_golden=10,font_semantics_id=9,law_stamp=8,previous_id_artifacts=4 -- cargo test --release --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; scripts/run_tests.sh semantics_golden=10,font_semantics_id=9,law_stamp=8,previous_id_artifacts=4 -- cargo test --release --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
 )
 
 step "ci.yml / float-environment: No negated fma result (syntax tree, tests then check)"
 (
   gh_step ci.yml.float-environment
 (
-  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt"
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   cargo fmt --manifest-path tools/no-outer-fneg-of-fma/Cargo.toml -- --check
   cargo test --quiet --locked --manifest-path tools/no-outer-fneg-of-fma/Cargo.toml
   cargo run --quiet --locked --release --manifest-path tools/no-outer-fneg-of-fma/Cargo.toml -- --root .
