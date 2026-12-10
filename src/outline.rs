@@ -46,6 +46,8 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
+#[cfg(feature = "coverage-reference")]
+pub mod coverage_ref;
 pub mod lattice;
 mod raster;
 #[cfg(feature = "sfnt")]

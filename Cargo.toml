@@ -31,6 +31,9 @@ sdf = ["dep:alice-sdf", "std"]
 # `sfnt` — glyph fields from a TrueType / OpenType file: alice_font::outline::sfnt::SfntGlyphs reads the font
 # with the workspace's alice-sfnt and builds each char's field with outline::rasterize
 sfnt = ["dep:alice-sfnt"]
+# `coverage-reference` — outline::coverage_ref: the exact non-zero coverage of each pixel by an outline of
+# lines and quadratics (chords + slabs), the yardstick drawings are compared against in tests and harnesses
+coverage-reference = []
 
 [workspace]
 members = [".", "crates/alice-sfnt"]
