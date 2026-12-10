@@ -956,7 +956,14 @@ mod tests {
 
     #[test]
     fn shipped_shader_text_matches_the_ubo_layout() {
-        for src in [MULTI_OUTLINE_VERT_GLSL, MULTI_OUTLINE_FRAG_GLSL] {
+        // the lattice shaders read the same block, so their sizes are the same constants (a lattice const left
+        // behind would size the block differently from the bytes)
+        for src in [
+            MULTI_OUTLINE_VERT_GLSL,
+            MULTI_OUTLINE_FRAG_GLSL,
+            lattice::LATTICE_OUTLINE_VERT_GLSL,
+            lattice::LATTICE_OUTLINE_FRAG_GLSL,
+        ] {
             assert!(src.starts_with("#version 300 es"));
             assert!(src.contains("layout(std140) uniform MultiOutlineBlock"));
             assert!(src.contains(&alloc::format!(
@@ -1079,6 +1086,26 @@ mod tests {
         assert_eq!(
             MultiOutlineGlyphPayload::new(Vec::new(), Vec::new(), 0.0),
             Err(OutlinePackError::NoGlyph)
+        );
+    }
+
+    /// the single-glyph payload refuses a glyph past its own contour block (16), never the multi block's (24): a
+    /// glyph of 17 contours would underflow the padding of to_std140_bytes if it were let through
+    #[test]
+    fn the_single_glyph_payload_refuses_contours_past_its_block() {
+        let g = ring_glyph('疊', OUTLINE_MAX_CONTOURS + 1, 4);
+        assert_eq!(
+            pack_outline_for_shader(&g),
+            Err(OutlinePackError::TooManyContours {
+                ch: '疊',
+                contours: OUTLINE_MAX_CONTOURS + 1,
+                max: OUTLINE_MAX_CONTOURS,
+            })
+        );
+        let at = ring_glyph('疊', OUTLINE_MAX_CONTOURS, 4);
+        assert_eq!(
+            pack_outline_for_shader(&at).map(|p| p.to_std140_bytes().len()),
+            Ok(OUTLINE_UBO_SIZE)
         );
     }
 }
