@@ -9,7 +9,7 @@ source = "git+https://github.com/ext-sakamoro/ALICE-DetMath?branch=main#63580f09
 
 [[package]]
 name = "alice-font"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "alice-det-math",
  "alice-zip",
