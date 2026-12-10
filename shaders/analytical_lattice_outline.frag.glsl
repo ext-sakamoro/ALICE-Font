@@ -27,7 +27,7 @@ precision highp int;
 
 const int MAX_GLYPHS = 4;
 const int MAX_POINTS_PER_GLYPH = 384;
-const int MAX_CONTOURS_PER_GLYPH = 16;
+const int MAX_CONTOURS_PER_GLYPH = 24;
 
 layout(std140) uniform MultiOutlineBlock {
     vec4 uPoints[MAX_GLYPHS * MAX_POINTS_PER_GLYPH / 2];

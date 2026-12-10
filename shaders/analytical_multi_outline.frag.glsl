@@ -5,20 +5,20 @@
 // per-glyph の point / contour 情報を参照、winding number test で
 // per-pixel inside/outside 判定。
 //
-// v0.6.7: MAX_CONTOURS_PER_GLYPH 12 → 16 (護 = 13 contours が truncate されて
-// いた事案を解消。BIZ UDPGothic JIS L1 3,344 char 実測で 護 (13) が唯一の
-// 12 超過、16 cap で完全カバー)。
+// v0.6.7: MAX_CONTOURS_PER_GLYPH 12 → 16 (護 = 13 contours)。
+// 0.9.0: 16 → 24 (疊 20 / 鰻 19 / 鰹 17 / 鱗 17、常用・人名用を含む 3,680 字の実測) 上限を超える glyph は
+// Rust 側の pack が Err にし、切って詰めることはない
+// The loop below stops at the glyph's own contour count, so a glyph with few contours costs what it did.
 //
 // UBO layout (Rust `MultiOutlineGlyphPayload::to_std140_ubo_chunks` と一致):
 //   - uPoints[768]: 4 glyph × 384 point / 2 per vec4 = flat packed
-//   - uContourInfos[64]: 4 × 16 vec4 = per-contour (start_f, count_f, 0, 0)
+//   - uContourInfos[96]: 4 × 24 vec4 = per-contour (start_f, count_f, 0, 0)
 //     (start = 該当 glyph 内 point index、後で glyphIdx * 384 で offset 加算)
 //   - uGlyphMetas[4]: (advance, contour_count_f, x_offset, 0)
 //   - uTextMeta: (total_advance, chunk_glyph_count, 0, 0)
 //
-// Per-fragment cost: MAX_CONTOURS_PER_GLYPH × MAX_POINTS_PER_GLYPH = 16 × 384
-// = 6,144 op 上限 / fragment (v0.6.4 の 4,608 から 1.33x 増、全 BIZ UDPGothic
-// JIS L1 kanji が truncate なしで完全描画可能)。
+// Per-fragment cost: the glyph's own points (at most MAX_POINTS_PER_GLYPH = 384): the contour loop breaks at the
+// glyph's contour count and each contour's point loop at its point count, so the bounds only size the block.
 //
 // SPDX-License-Identifier: LicenseRef-Proprietary
 // Author: Moroya Sakamoto
@@ -27,7 +27,7 @@ precision highp float;
 
 const int MAX_GLYPHS = 4;
 const int MAX_POINTS_PER_GLYPH = 384;
-const int MAX_CONTOURS_PER_GLYPH = 16;
+const int MAX_CONTOURS_PER_GLYPH = 24;
 
 layout(std140) uniform MultiOutlineBlock {
     vec4 uPoints[MAX_GLYPHS * MAX_POINTS_PER_GLYPH / 2];

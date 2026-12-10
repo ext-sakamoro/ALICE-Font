@@ -102,9 +102,9 @@ fn main() {
         std::process::exit(2);
     });
 
-    let payload = pack_outline_for_shader(&outline).unwrap_or_else(|| {
+    let payload = pack_outline_for_shader(&outline).unwrap_or_else(|e| {
         eprintln!(
-            "error: pack_outline_for_shader failed for {}",
+            "error: pack_outline_for_shader failed for {}: {e}",
             outline.codepoint
         );
         std::process::exit(3);
@@ -114,7 +114,7 @@ fn main() {
     assert_eq!(ubo_bytes.len(), OUTLINE_UBO_SIZE);
     let ubo_json = serde_json::to_string(&ubo_bytes).expect("serde_json");
 
-    let bb = payload.bounding_box;
+    let bb = payload.bounding_box();
     let html = TEMPLATE_HTML
         .replace("{{CHAR}}", &outline.codepoint.to_string())
         .replace("{{CHAR_HEX}}", &format!("{:04X}", outline.codepoint as u32))

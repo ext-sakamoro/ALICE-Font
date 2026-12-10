@@ -73,14 +73,14 @@ fn main() {
     let text = &args[1];
     let out_path = &args[2];
 
-    let payload = pack_outline_string(text, synthetic_outline).unwrap_or_else(|| {
-        eprintln!("error: no supported chars in text {text:?} (supported: 三 十 囗 田)");
+    let payload = pack_outline_string(text, synthetic_outline).unwrap_or_else(|e| {
+        eprintln!("error: {e} in text {text:?} (supported: 三 十 囗 田)");
         std::process::exit(2);
     });
 
     let glyph_count = payload.glyph_count();
     let chunk_count = payload.chunk_count();
-    let total_advance = payload.total_advance;
+    let total_advance = payload.total_advance();
 
     let ubo_chunks = payload.to_std140_ubo_chunks();
     for c in &ubo_chunks {

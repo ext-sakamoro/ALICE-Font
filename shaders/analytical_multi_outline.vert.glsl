@@ -11,19 +11,19 @@
 // [-uYPadding, 1+uYPadding] に expand して覆う。
 //
 // UBO layout は Rust `MultiOutlineGlyphPayload::to_std140_ubo_chunks` と
-// bit-exact 一致 (**13,392 byte / chunk fixed** in v0.6.7、384 pt × 4 glyph × 16 contour)。
+// bit-exact 一致 (**13,904 byte / chunk fixed** in 0.9.0、384 pt × 4 glyph × 24 contour)。
 //
 // SPDX-License-Identifier: LicenseRef-Proprietary
 // Author: Moroya Sakamoto
 
 const int MAX_GLYPHS = 4;
 const int MAX_POINTS_PER_GLYPH = 384;
-const int MAX_CONTOURS_PER_GLYPH = 16;
+const int MAX_CONTOURS_PER_GLYPH = 24;
 
 layout(std140) uniform MultiOutlineBlock {
     // Section 1: 4 glyph × 384 point / 2 per vec4 = 768 vec4 (= 12,288B)
     vec4 uPoints[MAX_GLYPHS * MAX_POINTS_PER_GLYPH / 2];
-    // Section 2: 4 glyph × 16 contour info = 64 vec4 (= 1,024B、v0.6.7)
+    // Section 2: 4 glyph × 24 contour info = 96 vec4 (= 1,536B、0.9.0)
     vec4 uContourInfos[MAX_GLYPHS * MAX_CONTOURS_PER_GLYPH];
     // Section 3: per-glyph meta = (advance, contour_count_f, x_offset, 0)
     vec4 uGlyphMetas[MAX_GLYPHS];

@@ -181,7 +181,8 @@ impl StampedForm for crate::outline::OutlineGlyphPayload {
 }
 
 impl StampedForm for crate::outline::MultiOutlineGlyphPayload {
-    const KIND: &'static [u8] = b"alice-font/std140/multi-outline/v1";
+    // v2 (0.9.0): the per-glyph contour block grew from 16 to 24, so the chunk bytes of v1 are another layout
+    const KIND: &'static [u8] = b"alice-font/std140/multi-outline/v2";
     fn stamp_body(&self) -> Vec<u8> {
         frame_chunks(&self.to_std140_ubo_chunks())
     }

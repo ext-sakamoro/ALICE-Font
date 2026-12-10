@@ -122,7 +122,7 @@ path dep のみ (alice-sdf は crates.io 未公開)、`Cargo.toml` で `features
 - **S6.3.2 完了** — instanced multi-glyph text rendering + UBO packing (v0.5.4)
 - **S6.3.3 完了** — polygon outline shader path (v0.6.0-v0.6.7):
   - Winding-number test in fragment shader, zero texture upload
-  - **384 pt × 4 glyph × 16 contour** per chunk, 13,392B UBO
+  - **384 pt × 4 glyph × 24 contour** per chunk, 13,904B UBO (a glyph past the block is refused at packing, never cut)
   - Aspect-preserving canvas fit + descender Y padding (0.15 em)
   - L0/L1 分離: L0 = shader path only, L1 (outline provider) = BIZ UDPGothic
     outline data provider (JIS X 0208 Level 1, 3,344 chars)

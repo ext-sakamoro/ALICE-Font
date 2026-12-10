@@ -140,19 +140,123 @@ impl OutlineGlyph {
     }
 }
 
+/// Why an outline (or a text of outlines) was not packed for the shader
+///
+/// A packed payload always holds every point and contour of its glyphs: an outline larger than the shader's
+/// per-glyph block is refused here, never cut (before 0.9 the writer dropped the points and contours past the
+/// block silently, and dense glyphs were drawn with strokes missing)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlinePackError {
+    /// No contour, or fewer than 3 points in all
+    Empty,
+    /// No char of the text has an outline (the provider gave none)
+    NoGlyph,
+    /// More points than the shader's per-glyph block holds
+    TooManyPoints {
+        /// the glyph's char
+        ch: char,
+        /// its points
+        points: usize,
+        /// the block's
+        max: usize,
+    },
+    /// More contours than the shader's per-glyph block holds
+    TooManyContours {
+        /// the glyph's char
+        ch: char,
+        /// its contours
+        contours: usize,
+        /// the block's
+        max: usize,
+    },
+    /// The layout does not hold one entry per glyph
+    LayoutLength {
+        /// glyphs
+        glyphs: usize,
+        /// layout entries
+        layout: usize,
+    },
+}
+
+impl core::fmt::Display for OutlinePackError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "the outline has no contour or fewer than 3 points"),
+            Self::NoGlyph => write!(f, "no char of the text has an outline"),
+            Self::TooManyPoints { ch, points, max } => {
+                write!(
+                    f,
+                    "{ch:?} has {points} points, the shader holds {max} a glyph"
+                )
+            }
+            Self::TooManyContours { ch, contours, max } => {
+                write!(
+                    f,
+                    "{ch:?} has {contours} contours, the shader holds {max} a glyph"
+                )
+            }
+            Self::LayoutLength { glyphs, layout } => {
+                write!(f, "{glyphs} glyphs but {layout} layout entries")
+            }
+        }
+    }
+}
+
+impl core::error::Error for OutlinePackError {}
+
+/// `glyph` within `max_points` points and `max_contours` contours (and at least one contour of 3 points)
+fn check_limits(
+    glyph: &OutlineGlyph,
+    max_points: usize,
+    max_contours: usize,
+) -> Result<(), OutlinePackError> {
+    let points = glyph.total_points();
+    if glyph.contours.is_empty() || points < 3 {
+        return Err(OutlinePackError::Empty);
+    }
+    if points > max_points {
+        return Err(OutlinePackError::TooManyPoints {
+            ch: glyph.codepoint,
+            points,
+            max: max_points,
+        });
+    }
+    let contours = glyph.contour_count();
+    if contours > max_contours {
+        return Err(OutlinePackError::TooManyContours {
+            ch: glyph.codepoint,
+            contours,
+            max: max_contours,
+        });
+    }
+    Ok(())
+}
+
 /// Fragment shader ready outline payload。
 ///
 /// `pack_outline_for_shader` が生成、`to_std140_bytes` で UBO 用 byte 列に変換。
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct OutlineGlyphPayload {
-    /// 元 OutlineGlyph の参照 (clone、to_std140_bytes で消費)。
-    pub glyph: OutlineGlyph,
+    /// 元 OutlineGlyph の参照 (clone、to_std140_bytes で消費)、[`OUTLINE_MAX_POINTS`] / [`OUTLINE_MAX_CONTOURS`] 以内
+    glyph: OutlineGlyph,
     /// Bounding box (JS 側 debug + zoom fit 用)。
-    pub bounding_box: [f32; 4],
+    bounding_box: [f32; 4],
 }
 
 impl OutlineGlyphPayload {
+    /// The glyph (within the block's limits)
+    #[must_use]
+    pub fn glyph(&self) -> &OutlineGlyph {
+        &self.glyph
+    }
+
+    /// Bounding box `(xmin, ymin, xmax, ymax)`
+    #[must_use]
+    pub fn bounding_box(&self) -> [f32; 4] {
+        self.bounding_box
+    }
+
     #[must_use]
     pub fn total_points(&self) -> usize {
         self.glyph.total_points()
@@ -182,12 +286,9 @@ impl OutlineGlyphPayload {
         // Section 1: packed points (128 vec4 = 2048B、2 point/vec4)
         // Flatten contours → point list.
         let mut flat_points: Vec<[f32; 2]> = Vec::new();
+        // the payload is within OUTLINE_MAX_POINTS (pack_outline_for_shader), so every point is written
         for contour in &self.glyph.contours {
-            for &pt in contour {
-                if flat_points.len() < OUTLINE_MAX_POINTS {
-                    flat_points.push(pt);
-                }
-            }
+            flat_points.extend_from_slice(contour);
         }
         // Pad to MAX_POINTS with zeros (未使用 slot は 0)。
         while flat_points.len() < OUTLINE_MAX_POINTS {
@@ -205,24 +306,20 @@ impl OutlineGlyphPayload {
         // Section 2: contour info (12 vec4 = 192B、per contour: start, count, 0, 0 as f32)
         let mut cursor = 0u32;
         for contour in &self.glyph.contours {
-            if out.len() >= OUTLINE_POINTS_AREA_SIZE + OUTLINE_CONTOURS_AREA_SIZE {
-                break; // MAX_CONTOURS 到達
-            }
             #[allow(clippy::cast_precision_loss)]
             let start_f = cursor as f32;
             #[allow(clippy::cast_precision_loss)]
-            let count_f = contour.len().min(OUTLINE_MAX_POINTS - cursor as usize) as f32;
+            let count_f = contour.len() as f32;
             out.extend_from_slice(&start_f.to_le_bytes());
             out.extend_from_slice(&count_f.to_le_bytes());
             out.extend_from_slice(&0f32.to_le_bytes());
             out.extend_from_slice(&0f32.to_le_bytes());
             #[allow(clippy::cast_possible_truncation)]
             let contour_len_u32 = contour.len() as u32;
-            cursor = (cursor + contour_len_u32).min(OUTLINE_MAX_POINTS as u32);
+            cursor += contour_len_u32;
         }
         // Pad remaining contour slots with zero (16B each)。
-        let remaining_slots = OUTLINE_MAX_CONTOURS
-            .saturating_sub(self.glyph.contour_count().min(OUTLINE_MAX_CONTOURS));
+        let remaining_slots = OUTLINE_MAX_CONTOURS - self.glyph.contour_count();
         for _ in 0..remaining_slots {
             out.extend_from_slice(&[0u8; 16]);
         }
@@ -234,9 +331,9 @@ impl OutlineGlyphPayload {
         // Section 3: uOutlineMeta vec4 (16B)
         // (contour_count_f, total_points_f, advance, 0)
         #[allow(clippy::cast_precision_loss)]
-        let contour_count_f = self.contour_count().min(OUTLINE_MAX_CONTOURS) as f32;
+        let contour_count_f = self.contour_count() as f32;
         #[allow(clippy::cast_precision_loss)]
-        let total_points_f = self.total_points().min(OUTLINE_MAX_POINTS) as f32;
+        let total_points_f = self.total_points() as f32;
         out.extend_from_slice(&contour_count_f.to_le_bytes());
         out.extend_from_slice(&total_points_f.to_le_bytes());
         out.extend_from_slice(&self.glyph.advance.to_le_bytes());
@@ -249,19 +346,15 @@ impl OutlineGlyphPayload {
 
 /// Outline を fragment-shader-ready payload に pack。
 ///
-/// # Returns
-/// - `Some(payload)` — contour count >= 1 かつ total points >= 3 (三角形以上)
-/// - `None` — 空 outline or point 数不足
-#[must_use]
-pub fn pack_outline_for_shader(outline: &OutlineGlyph) -> Option<OutlineGlyphPayload> {
-    if outline.contours.is_empty() {
-        return None;
-    }
-    let total = outline.total_points();
-    if total < 3 {
-        return None;
-    }
-    Some(OutlineGlyphPayload {
+/// # Errors
+/// [`OutlinePackError::Empty`] when the outline has no contour or fewer than 3 points,
+/// [`OutlinePackError::TooManyPoints`] / [`OutlinePackError::TooManyContours`] past [`OUTLINE_MAX_POINTS`] /
+/// [`OUTLINE_MAX_CONTOURS`] (nothing is cut)
+pub fn pack_outline_for_shader(
+    outline: &OutlineGlyph,
+) -> Result<OutlineGlyphPayload, OutlinePackError> {
+    check_limits(outline, OUTLINE_MAX_POINTS, OUTLINE_MAX_CONTOURS)?;
+    Ok(OutlineGlyphPayload {
         glyph: outline.clone(),
         bounding_box: outline.bounding_box(),
     })
@@ -288,9 +381,10 @@ pub const MULTI_OUTLINE_MAX_POINTS_PER_GLYPH: usize = 384;
 /// Multi-outline UBO の per-glyph 最大 contour 数。
 ///
 /// v0.6.7: 12 → 16 に拡張 (護 = 13 contour が truncate されていた事案解消)。
-/// BIZ UDPGothic JIS L1 3,344 char 実測で 護 (13) が唯一の 12 超過、16 で
-/// 完全カバー。UBO CONTOURS_AREA は +256B (768→1,024B)、total UBO は +256B。
-pub const MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH: usize = 16;
+/// 0.9.0: 16 → 24 (BIZ UDPGothic の常用・人名用を含む 3,680 字で 疊 20 / 鰻 19 / 鰹 17 / 鱗 17 が 16 を超え、
+/// 超えた contour は描かれていなかった) UBO CONTOURS_AREA は 1,024 → 1,536B、total UBO は 13,904B
+/// (WebGL2 の最小 16,384B 以内) shader は glyph の実際の contour 数で loop を抜けるので、普通の字の費用は変わらない
+pub const MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH: usize = 24;
 
 /// Multi-outline UBO 内 points area 総 byte 数。
 ///
@@ -299,22 +393,22 @@ pub const MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH: usize = 16;
 pub const MULTI_OUTLINE_POINTS_AREA_SIZE: usize =
     (MULTI_OUTLINE_MAX_GLYPHS * MULTI_OUTLINE_MAX_POINTS_PER_GLYPH / 2) * 16;
 
-/// Multi-outline UBO 内 contour infos area (flat 4 × 16 vec4 = 64 vec4 = **1,024B**、v0.6.7)。
+/// Multi-outline UBO 内 contour infos area (flat 4 × 24 vec4 = 96 vec4 = **1,536B**、0.9.0)。
 pub const MULTI_OUTLINE_CONTOURS_AREA_SIZE: usize =
     MULTI_OUTLINE_MAX_GLYPHS * MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH * 16;
 
 /// Multi-outline UBO 内 glyph metas area (4 vec4 = **64B**)。
 pub const MULTI_OUTLINE_METAS_AREA_SIZE: usize = MULTI_OUTLINE_MAX_GLYPHS * 16;
 
-/// Multi-outline UBO 総 byte 数 (fixed per chunk = **13,392B**、v0.6.7)。
+/// Multi-outline UBO 総 byte 数 (fixed per chunk = **13,904B**、0.9.0)。
 ///
-/// v0.6.7 layout (`shaders/analytical_multi_outline.frag.glsl` と bit-exact 一致):
+/// 0.9.0 layout (`shaders/analytical_multi_outline.frag.glsl` と bit-exact 一致):
 /// - Offset 0..12,288: `vec4 uPoints[768]` (flat 4 glyph × 384 point packed 2/vec4)
-/// - Offset 12,288..13,312: `vec4 uContourInfos[64]` (flat 4 × 16 contour info)
-/// - Offset 13,312..13,376: `vec4 uGlyphMetas[4]` (advance, contour_count, x_offset, 0)
-/// - Offset 13,376..13,392: `vec4 uTextMeta` (total_advance, chunk_glyph_count, 0, 0)
+/// - Offset 12,288..13,824: `vec4 uContourInfos[96]` (flat 4 × 24 contour info)
+/// - Offset 13,824..13,888: `vec4 uGlyphMetas[4]` (advance, contour_count, x_offset, 0)
+/// - Offset 13,888..13,904: `vec4 uTextMeta` (total_advance, chunk_glyph_count, 0, 0)
 ///
-/// 13,392 / 16,384 (WebGL2 min UBO) = 81.7% 使用、safe headroom 2,992B。
+/// 13,904 / 16,384 (WebGL2 min UBO) = 84.9% 使用、safe headroom 2,480B。
 pub const MULTI_OUTLINE_UBO_SIZE: usize = MULTI_OUTLINE_POINTS_AREA_SIZE
     + MULTI_OUTLINE_CONTOURS_AREA_SIZE
     + MULTI_OUTLINE_METAS_AREA_SIZE
@@ -356,15 +450,67 @@ pub struct OutlineGlyphLayout {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MultiOutlineGlyphPayload {
-    /// 各 glyph の outline (reading order、未登録 char は skip)。
-    pub glyphs: Vec<OutlineGlyph>,
-    /// 各 glyph の text layout 配置。
-    pub layout: Vec<OutlineGlyphLayout>,
+    /// 各 glyph の outline (reading order、未登録 char は skip)、各 glyph は per-glyph block の上限以内
+    glyphs: Vec<OutlineGlyph>,
+    /// 各 glyph の text layout 配置 (glyph と同じ数)。
+    layout: Vec<OutlineGlyphLayout>,
     /// Text 全体の advance (em 単位)。
-    pub total_advance: f32,
+    total_advance: f32,
 }
 
 impl MultiOutlineGlyphPayload {
+    /// A payload of `glyphs` placed by `layout` (one entry per glyph), `total_advance` em wide
+    ///
+    /// # Errors
+    /// [`OutlinePackError::NoGlyph`] when there is no glyph, [`OutlinePackError::LayoutLength`] when the layout
+    /// does not hold one entry per glyph, and the first glyph past [`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] /
+    /// [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`] (or empty) as [`OutlinePackError`] (nothing is cut)
+    pub fn new(
+        glyphs: Vec<OutlineGlyph>,
+        layout: Vec<OutlineGlyphLayout>,
+        total_advance: f32,
+    ) -> Result<Self, OutlinePackError> {
+        if glyphs.is_empty() {
+            return Err(OutlinePackError::NoGlyph);
+        }
+        if glyphs.len() != layout.len() {
+            return Err(OutlinePackError::LayoutLength {
+                glyphs: glyphs.len(),
+                layout: layout.len(),
+            });
+        }
+        for g in &glyphs {
+            check_limits(
+                g,
+                MULTI_OUTLINE_MAX_POINTS_PER_GLYPH,
+                MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH,
+            )?;
+        }
+        Ok(Self {
+            glyphs,
+            layout,
+            total_advance,
+        })
+    }
+
+    /// The glyphs, in reading order
+    #[must_use]
+    pub fn glyphs(&self) -> &[OutlineGlyph] {
+        &self.glyphs
+    }
+
+    /// Each glyph's placement (one entry per glyph)
+    #[must_use]
+    pub fn layout(&self) -> &[OutlineGlyphLayout] {
+        &self.layout
+    }
+
+    /// The text's advance (em)
+    #[must_use]
+    pub fn total_advance(&self) -> f32 {
+        self.total_advance
+    }
+
     /// Glyph 数。
     #[must_use]
     pub fn glyph_count(&self) -> usize {
@@ -422,10 +568,7 @@ impl MultiOutlineGlyphPayload {
                 let layout = self.layout[i];
                 out.extend_from_slice(&layout.advance.to_le_bytes());
                 #[allow(clippy::cast_precision_loss)]
-                let contour_count_f = glyph
-                    .contour_count()
-                    .min(MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH)
-                    as f32;
+                let contour_count_f = glyph.contour_count() as f32;
                 out.extend_from_slice(&contour_count_f.to_le_bytes());
                 out.extend_from_slice(&layout.x_offset.to_le_bytes());
                 out.extend_from_slice(&0f32.to_le_bytes());
@@ -458,13 +601,10 @@ impl MultiOutlineGlyphPayload {
 /// Write per-glyph point section (padded to `MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`、
 /// 2 point/vec4 packed = 128 point × 8B = 1,024B)。
 fn write_glyph_points_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
+    // the payload's glyphs are within the block (MultiOutlineGlyphPayload::new), so every point is written
     let mut flat_points: Vec<[f32; 2]> = Vec::new();
     for contour in &glyph.contours {
-        for &pt in contour {
-            if flat_points.len() < MULTI_OUTLINE_MAX_POINTS_PER_GLYPH {
-                flat_points.push(pt);
-            }
-        }
+        flat_points.extend_from_slice(contour);
     }
     while flat_points.len() < MULTI_OUTLINE_MAX_POINTS_PER_GLYPH {
         flat_points.push([0.0, 0.0]);
@@ -480,24 +620,21 @@ fn write_glyph_points_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
 /// Write per-glyph contour info section (padded to `MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`
 /// = 12 vec4 = 192B、per contour: start_f, count_f, 0, 0)。
 fn write_glyph_contour_infos_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
+    // within the block (MultiOutlineGlyphPayload::new): every contour is written whole
     let mut cursor = 0u32;
     let mut written = 0;
     for contour in &glyph.contours {
-        if written >= MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH {
-            break;
-        }
         #[allow(clippy::cast_precision_loss)]
         let start_f = cursor as f32;
-        let remaining = (MULTI_OUTLINE_MAX_POINTS_PER_GLYPH as u32).saturating_sub(cursor) as usize;
         #[allow(clippy::cast_precision_loss)]
-        let count_f = contour.len().min(remaining) as f32;
+        let count_f = contour.len() as f32;
         out.extend_from_slice(&start_f.to_le_bytes());
         out.extend_from_slice(&count_f.to_le_bytes());
         out.extend_from_slice(&0f32.to_le_bytes());
         out.extend_from_slice(&0f32.to_le_bytes());
         #[allow(clippy::cast_possible_truncation)]
         let contour_u32 = contour.len() as u32;
-        cursor = (cursor + contour_u32).min(MULTI_OUTLINE_MAX_POINTS_PER_GLYPH as u32);
+        cursor += contour_u32;
         written += 1;
     }
     for _ in written..MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH {
@@ -510,14 +647,16 @@ fn write_glyph_contour_infos_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
 /// `provider` は char ごとに outline を返す callback (synthetic sample や
 /// outline provider 経由の BIZ UDPGothic data 等、L0 は data 非依存)。
 ///
-/// # Returns
-/// - `Some(payload)` — 1 char 以上 pack 成功
-/// - `None` — text 空 or 全 char が provider から `None`
-#[must_use]
+/// A char the provider gives no outline for is left out (the caller counts what is missing).
+///
+/// # Errors
+/// [`OutlinePackError::NoGlyph`] when no char of the text has an outline; a glyph past the per-glyph block
+/// ([`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] / [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`]) or empty as
+/// [`OutlinePackError`] (nothing is cut: fit such a glyph to the block first)
 pub fn pack_outline_string(
     text: &str,
     provider: impl Fn(char) -> Option<OutlineGlyph>,
-) -> Option<MultiOutlineGlyphPayload> {
+) -> Result<MultiOutlineGlyphPayload, OutlinePackError> {
     let mut glyphs = Vec::new();
     let mut layout = Vec::new();
     let mut cursor = 0.0f32;
@@ -532,15 +671,7 @@ pub fn pack_outline_string(
             glyphs.push(outline);
         }
     }
-    if glyphs.is_empty() {
-        None
-    } else {
-        Some(MultiOutlineGlyphPayload {
-            glyphs,
-            layout,
-            total_advance: cursor,
-        })
-    }
+    MultiOutlineGlyphPayload::new(glyphs, layout, cursor)
 }
 
 #[cfg(test)]
@@ -608,7 +739,10 @@ mod tests {
             contours: vec![],
             advance: 1.0,
         };
-        assert!(pack_outline_for_shader(&empty).is_none());
+        assert_eq!(
+            pack_outline_for_shader(&empty),
+            Err(OutlinePackError::Empty)
+        );
     }
 
     #[test]
@@ -618,7 +752,7 @@ mod tests {
             contours: vec![vec![[0.0, 0.0], [1.0, 0.0]]], // 2 points < 3
             advance: 1.0,
         };
-        assert!(pack_outline_for_shader(&tiny).is_none());
+        assert_eq!(pack_outline_for_shader(&tiny), Err(OutlinePackError::Empty));
     }
 
     #[test]
@@ -686,10 +820,10 @@ mod tests {
     }
 
     #[test]
-    fn multi_outline_ubo_size_is_fixed_13392_bytes() {
-        // v0.6.7: 4 glyph × 384 pt × 8B + 4 × 16 × 16 + 4 × 16 + 16 = 13,392
-        assert_eq!(MULTI_OUTLINE_UBO_SIZE, 12_288 + 1_024 + 64 + 16);
-        assert_eq!(MULTI_OUTLINE_UBO_SIZE, 13_392);
+    fn multi_outline_ubo_size_is_fixed_13904_bytes() {
+        // 0.9.0: 4 glyph × 384 pt × 8B + 4 × 24 × 16 + 4 × 16 + 16 = 13,904
+        assert_eq!(MULTI_OUTLINE_UBO_SIZE, 12_288 + 1_536 + 64 + 16);
+        assert_eq!(MULTI_OUTLINE_UBO_SIZE, 13_904);
     }
 
     #[test]
@@ -703,7 +837,10 @@ mod tests {
     #[test]
     fn pack_outline_string_empty_text_returns_none() {
         let provider = |_: char| None::<OutlineGlyph>;
-        assert!(pack_outline_string("", provider).is_none());
+        assert_eq!(
+            pack_outline_string("", provider),
+            Err(OutlinePackError::NoGlyph)
+        );
     }
 
     #[test]
@@ -781,9 +918,9 @@ mod tests {
         };
         let text = pack_outline_string("三十", provider).unwrap();
         let chunk = &text.to_std140_ubo_chunks()[0];
-        // v0.6.7: uGlyphMetas at offset 12,288 + 1,024 = 13,312
+        // 0.9.0: uGlyphMetas at offset 12,288 + 1,536 = 13,824
         let meta_area = MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE;
-        assert_eq!(meta_area, 13_312);
+        assert_eq!(meta_area, 13_824);
         // Glyph 0 (三): advance=1.0, contour_count=3, x_offset=0.0
         assert_eq!(&chunk[meta_area..meta_area + 4], &1.0f32.to_le_bytes());
         assert_eq!(&chunk[meta_area + 4..meta_area + 8], &3.0f32.to_le_bytes());
@@ -812,7 +949,7 @@ mod tests {
         let tm = MULTI_OUTLINE_POINTS_AREA_SIZE
             + MULTI_OUTLINE_CONTOURS_AREA_SIZE
             + MULTI_OUTLINE_METAS_AREA_SIZE;
-        assert_eq!(tm, 13_376);
+        assert_eq!(tm, 13_888);
         assert_eq!(&chunk[tm..tm + 4], &3.0f32.to_le_bytes()); // total_advance
         assert_eq!(&chunk[tm + 4..tm + 8], &3.0f32.to_le_bytes()); // chunk_glyph_count
     }
@@ -840,5 +977,108 @@ mod tests {
         assert!(MULTI_OUTLINE_FRAG_GLSL.contains("gl_FragCoord.xy - uViewOrigin"));
         assert!(!MULTI_OUTLINE_FRAG_GLSL.contains("vec2 p = vUV"));
         assert!(MULTI_OUTLINE_FRAG_GLSL.contains("discard"));
+    }
+
+    /// a glyph of `contours` square contours of `per` points each (a small ring per contour, side by side)
+    fn ring_glyph(ch: char, contours: usize, per: usize) -> OutlineGlyph {
+        #[allow(clippy::cast_precision_loss)]
+        let contours = (0..contours)
+            .map(|c| {
+                let x0 = 0.01 + 0.03 * (c % 30) as f32;
+                (0..per)
+                    .map(|k| {
+                        let a = core::f32::consts::TAU * k as f32 / per as f32;
+                        [x0 + 0.01 * a.cos(), 0.5 + 0.01 * a.sin()]
+                    })
+                    .collect()
+            })
+            .collect();
+        OutlineGlyph {
+            codepoint: ch,
+            contours,
+            advance: 1.0,
+        }
+    }
+
+    /// a glyph past the per-glyph points is refused with its count, never cut (before 0.9.0 the points past
+    /// 384 were dropped and the glyph drawn with strokes missing)
+    #[test]
+    fn a_glyph_past_the_points_is_refused_not_cut() {
+        let over = ring_glyph('機', 4, 97); // 388 points
+        assert_eq!(
+            pack_outline_string("機", |_| Some(over.clone())),
+            Err(OutlinePackError::TooManyPoints {
+                ch: '機',
+                points: 388,
+                max: MULTI_OUTLINE_MAX_POINTS_PER_GLYPH,
+            })
+        );
+        // the same in the single-glyph payload, against its own block
+        let single_over = ring_glyph('機', 2, OUTLINE_MAX_POINTS / 2 + 1);
+        assert!(matches!(
+            pack_outline_for_shader(&single_over),
+            Err(OutlinePackError::TooManyPoints { ch: '機', .. })
+        ));
+    }
+
+    /// 24 contours a glyph pack whole (疊 has 20); the 25th is refused
+    #[test]
+    fn twenty_four_contours_pack_and_twenty_five_are_refused() {
+        let at = ring_glyph('疊', MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH, 8);
+        let text = pack_outline_string("疊", |_| Some(at.clone())).expect("24 contours fit");
+        let chunk = &text.to_std140_ubo_chunks()[0];
+        assert_eq!(chunk.len(), MULTI_OUTLINE_UBO_SIZE);
+        // every contour is written: the last one starts at 23 x 8 and holds 8 points
+        let last = MULTI_OUTLINE_POINTS_AREA_SIZE + 16 * (MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH - 1);
+        assert_eq!(&chunk[last..last + 4], &(8.0f32 * 23.0).to_le_bytes());
+        assert_eq!(&chunk[last + 4..last + 8], &8.0f32.to_le_bytes());
+        let meta = MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE;
+        assert_eq!(&chunk[meta + 4..meta + 8], &24.0f32.to_le_bytes());
+        let over = ring_glyph('疊', MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH + 1, 8);
+        assert_eq!(
+            pack_outline_string("疊", |_| Some(over.clone())),
+            Err(OutlinePackError::TooManyContours {
+                ch: '疊',
+                contours: 25,
+                max: MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH,
+            })
+        );
+    }
+
+    /// a glyph at exactly the block's points is written whole: its last point is in the chunk
+    #[test]
+    fn a_glyph_at_the_points_is_written_whole() {
+        let full = ring_glyph('満', 3, MULTI_OUTLINE_MAX_POINTS_PER_GLYPH / 3);
+        assert_eq!(full.total_points(), MULTI_OUTLINE_MAX_POINTS_PER_GLYPH);
+        let text = pack_outline_string("満", |_| Some(full.clone())).expect("fits");
+        let chunk = &text.to_std140_ubo_chunks()[0];
+        let last = full.contours[2][full.contours[2].len() - 1];
+        let at = (MULTI_OUTLINE_MAX_POINTS_PER_GLYPH - 1) * 8;
+        assert_eq!(&chunk[at..at + 4], &last[0].to_le_bytes());
+        assert_eq!(&chunk[at + 4..at + 8], &last[1].to_le_bytes());
+    }
+
+    /// a payload is made only with one layout entry per glyph
+    #[test]
+    fn a_payload_needs_one_layout_entry_per_glyph() {
+        let g = sample_three();
+        assert_eq!(
+            MultiOutlineGlyphPayload::new(
+                vec![g.clone(), g],
+                vec![OutlineGlyphLayout {
+                    x_offset: 0.0,
+                    advance: 1.0
+                }],
+                2.0
+            ),
+            Err(OutlinePackError::LayoutLength {
+                glyphs: 2,
+                layout: 1
+            })
+        );
+        assert_eq!(
+            MultiOutlineGlyphPayload::new(Vec::new(), Vec::new(), 0.0),
+            Err(OutlinePackError::NoGlyph)
+        );
     }
 }

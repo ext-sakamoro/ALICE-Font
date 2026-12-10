@@ -3,6 +3,8 @@
 //! `tests/data/previous-id/` holds what alice-font at 4b50232 wrote (the build whose identifier folded
 //! alice-det-math's whole identifier, `210bcb70…`). The files are that build's output, not made here: each
 //! carries the identifier computed under the old value, and its body is byte for byte what this build computes.
+//! The multi-outline form is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2), so its old
+//! file still reads under its own tag (v1) but is refused as the form this build writes.
 
 use alice_font::font_dsl::dsl_lookup;
 use alice_font::law_stamp::{read, StampError, StampedForm, HEADER_LEN};
@@ -85,13 +87,6 @@ fn forms() -> Vec<(&'static [u8], &'static [u8], Vec<u8>)> {
                 .stamp_body(),
         ),
         (
-            include_bytes!("data/previous-id/multi-outline.bin"),
-            <MultiOutlineGlyphPayload as StampedForm>::KIND,
-            pack_outline_string("ab", |_ch| Some(star_over_box()))
-                .expect("packs")
-                .stamp_body(),
-        ),
-        (
             include_bytes!("data/previous-id/skeleton.bin"),
             <MultiSkeletonGlyphPayload as StampedForm>::KIND,
             pack_skeleton_string("三", dsl_lookup)
@@ -110,7 +105,7 @@ fn the_old_identifier_is_a_previous_one_and_not_this_one() {
 #[test]
 fn old_stamped_forms_read_and_their_bodies_are_what_this_build_computes() {
     let all = forms();
-    assert_eq!(all.len(), 5);
+    assert_eq!(all.len(), 4);
     for (file, kind, body) in all {
         let stored = LawIdHasher::new(kind, &old_id()).bytes(&body).finish();
         assert_eq!(
@@ -163,4 +158,25 @@ fn an_old_json_envelope_opens() {
         env.open(kind).expect("opens"),
         &analytical().stamp_body()[..]
     );
+}
+
+/// the multi-outline file 4b50232 wrote (tag v1, 16 contours a glyph) reads under its own tag, its body is not
+/// what this build computes (the chunk layout moved to 24 contours a glyph), and it is refused as this build's
+/// form (tag v2)
+#[test]
+fn the_old_multi_outline_form_is_refused_as_the_moved_layout() {
+    let file: &[u8] = include_bytes!("data/previous-id/multi-outline.bin");
+    let body = read(b"alice-font/std140/multi-outline/v1", file).expect("reads under its own tag");
+    let this = pack_outline_string("ab", |_ch| Some(star_over_box()))
+        .expect("packs")
+        .stamp_body();
+    assert_ne!(body, &this[..]);
+    assert_ne!(
+        <MultiOutlineGlyphPayload as StampedForm>::KIND,
+        b"alice-font/std140/multi-outline/v1"
+    );
+    assert!(matches!(
+        read(<MultiOutlineGlyphPayload as StampedForm>::KIND, file),
+        Err(StampError::SemanticsMismatch { .. })
+    ));
 }

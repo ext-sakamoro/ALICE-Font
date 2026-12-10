@@ -100,7 +100,7 @@ CJK では同じ呼び出しが `cjk::ids_db` + `cjk::radicals` +
 - **S6.3.2 完了** — instanced multi-glyph text rendering + UBO packing (v0.5.4)
 - **S6.3.3 完了** — polygon outline shader path (v0.6.0-v0.6.7):
   - Winding-number test in fragment shader、texture upload 0 byte
-  - **384 pt × 4 glyph × 16 contour** per chunk、UBO 13,392B
+  - **384 pt × 4 glyph × 24 contour** per chunk、UBO 13,904B (枠を超える字は詰める時に error、切らない)
   - Aspect-preserving canvas fit + descender Y padding (0.15 em)
   - L0/L1 分離: L0 = shader path のみ、L1 (outline provider) = BIZ UDPGothic
     outline data provider (JIS X 0208 Level 1、3,344 kanji)
