@@ -50,3 +50,64 @@ fn bytes_that_are_not_a_font_are_a_parse_error() {
         );
     }
 }
+
+/// The font with the format field of every Unicode `cmap` subtable set to `format` (nothing else changes; the
+/// table directory's checksums are not verified by the reader)
+fn with_cmap_format(format: u16) -> Vec<u8> {
+    let mut b = FONT.to_vec();
+    let be16 = |b: &[u8], at: usize| usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
+    let be32 =
+        |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+    let tables = be16(&b, 4);
+    let cmap = (0..tables)
+        .map(|i| 12 + i * 16)
+        .find(|&r| &b[r..r + 4] == b"cmap")
+        .map(|r| be32(&b, r + 8))
+        .expect("the subset has a cmap");
+    let mut patched = 0;
+    for i in 0..be16(&b, cmap + 2) {
+        let rec = cmap + 4 + i * 8;
+        let (platform, encoding) = (be16(&b, rec), be16(&b, rec + 2));
+        if platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10)) {
+            let at = cmap + be32(&b, rec + 4);
+            if be16(&b, at) != 14 {
+                b[at..at + 2].copy_from_slice(&format.to_be_bytes());
+                patched += 1;
+            }
+        }
+    }
+    assert!(patched > 0, "no Unicode subtable patched");
+    b
+}
+
+#[test]
+fn a_cmap_format_the_reader_does_not_read_is_unsupported_not_a_parse_error() {
+    // format 99 does not exist: the font is a font, its char map is in a format this reader refuses
+    let bytes = with_cmap_format(99);
+    assert!(
+        matches!(
+            SfntGlyphs::parse(&bytes),
+            Err(SfntGlyphError::UnsupportedFormat { ch: None, .. })
+        ),
+        "{:?}",
+        SfntGlyphs::parse(&bytes).err()
+    );
+}
+
+#[test]
+fn a_font_whose_only_char_maps_are_skipped_formats_is_unsupported_not_every_char_missing() {
+    // format 8 (mixed 16/32-bit) is skipped by the reader: no char map is read, so no char can be looked up,
+    // which is not the same as the font lacking the char
+    let bytes = with_cmap_format(8);
+    let f = SfntGlyphs::parse(&bytes).unwrap();
+    let ch = PAGE.chars().find(|c| !c.is_whitespace()).unwrap();
+    assert!(!f.has(ch));
+    assert!(
+        matches!(f.glyph(ch), Err(SfntGlyphError::UnsupportedFormat { ch: Some(c), .. }) if c == ch),
+        "{:?}",
+        f.glyph(ch).err()
+    );
+    // the unpatched font still answers NotInFont for a char it lacks
+    let f = SfntGlyphs::parse(FONT).unwrap();
+    assert!(matches!(f.glyph('Z'), Err(SfntGlyphError::NotInFont('Z'))));
+}

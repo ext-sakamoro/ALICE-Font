@@ -102,6 +102,12 @@ impl<'a> Cmap<'a> {
         Ok(out)
     }
 
+    /// Whether at least one Unicode subtable was read (a font whose Unicode subtables are all in formats this
+    /// crate skips, 2 and 8, has none: no code point can be looked up in it).
+    pub(crate) fn has_unicode_map(&self) -> bool {
+        !self.maps.is_empty()
+    }
+
     /// The glyph for a code point: the first Unicode subtable (in record order) that maps it to a non-zero id.
     pub(crate) fn glyph(&self, cp: u32) -> Result<Option<u16>> {
         self.glyph_counted(cp, &mut 0)

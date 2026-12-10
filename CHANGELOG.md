@@ -8,6 +8,7 @@ All notable changes to ALICE-Font will be documented in this file.
 
 版: `alice-font` 0.8.0 → 0.9.0
 
+- **Breaking:** `outline::sfnt::SfntGlyphError` に `UnsupportedFormat { ch, context }` を足した 読めない形式の表 (`cmap` の subtable の形式、CFF の版など) は、これまで `Parse` か `Outline` に混ざり、Unicode の subtable が読み飛ばす形式 (2 / 8) だけの font では全部の字が `NotInFont` になって「字が無い」と区別できなかった 今は font 全体なら `ch: None`、字の lookup や輪郭なら `ch: Some(c)` で返す (sfnt の版が不明なだけの byte はこれまでどおり `Parse`) `alice-sfnt` に `Font::has_unicode_cmap` (読める Unicode の subtable を 1 つ以上持つか) を足した
 - **Breaking:** 輪郭の shader に詰める時、per-glyph の枠を超える字を黙って切らない これまで `MultiOutlineGlyphPayload::to_std140_ubo_chunks` は 384 点を超えた点と 16 本を超えた輪郭を捨て、`OutlineGlyphPayload::to_std140_bytes` は 256 点 / 16 本を超えた分を捨てていた (BIZ UDPGothic の 機 熱 態 総 など各太さ 79 字が 384 点を超え、画が欠けて描かれた) 枠を超える字は詰める時に `OutlinePackError` (`TooManyPoints { ch, points, max }` / `TooManyContours { ch, contours, max }` / `Empty` / `NoGlyph` / `LayoutLength`) で返し、作った payload は必ず全部の点と輪郭を持つ
   - `pack_outline_string` は `Result<MultiOutlineGlyphPayload, OutlinePackError>` (これまで `Option`、全字が無ければ `NoGlyph`、空白 (輪郭の無い字) はこれまでどおり送りだけ進めて何も描かない)
   - `pack_outline_for_shader` は `Result<OutlineGlyphPayload, OutlinePackError>` (これまで `Option`、空の輪郭は `Empty`)

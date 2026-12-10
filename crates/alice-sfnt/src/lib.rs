@@ -247,6 +247,13 @@ impl<'a> Font<'a> {
         self.num_glyphs
     }
 
+    /// Whether the font has a `cmap` with at least one Unicode subtable this crate reads. When it has not (no
+    /// `cmap`, or only subtables in the skipped formats 2 and 8), [`Self::glyph_index`] answers `None` for every
+    /// code point, which says nothing about which characters the font holds.
+    pub fn has_unicode_cmap(&self) -> bool {
+        self.cmap.as_ref().is_some_and(cmap::Cmap::has_unicode_map)
+    }
+
     /// The glyph a code point maps to, `None` when no Unicode subtable maps it (or the font has no `cmap`).
     pub fn glyph_index(&self, code_point: u32) -> Result<Option<u16>> {
         match &self.cmap {

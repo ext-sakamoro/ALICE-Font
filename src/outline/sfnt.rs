@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 
-use alice_sfnt::{Font, OutlineSink};
+use alice_sfnt::{ErrorKind, Font, OutlineSink};
 
 use super::{rasterize, OutlineGlyph, RasterizeError};
 use crate::glyph::GlyphSdf;
@@ -21,6 +21,14 @@ pub enum SfntGlyphError {
     Parse(alice_sfnt::Error),
     /// The font has no glyph for the char
     NotInFont(char),
+    /// The font uses a table format this reader does not read (a `cmap` subtable format, an outline format):
+    /// for the whole font (`ch` is `None`) or for one char's glyph; not the same as the char being absent
+    UnsupportedFormat {
+        /// the char whose lookup or outline met the format, `None` when the font as a whole is refused
+        ch: Option<char>,
+        /// the table or field in the unsupported format
+        context: &'static str,
+    },
     /// The font's tables for the char's glyph could not be read
     Outline {
         /// the char
@@ -42,6 +50,19 @@ impl core::fmt::Display for SfntGlyphError {
         match self {
             Self::Parse(e) => write!(f, "font: {e:?}"),
             Self::NotInFont(c) => write!(f, "{c:?} is not in the font"),
+            Self::UnsupportedFormat { ch: None, context } => {
+                write!(
+                    f,
+                    "font: {context} is in a format this reader does not read"
+                )
+            }
+            Self::UnsupportedFormat {
+                ch: Some(c),
+                context,
+            } => write!(
+                f,
+                "{c:?}: {context} is in a format this reader does not read"
+            ),
             Self::Outline { ch, error } => write!(f, "{ch:?}: outline {error:?}"),
             Self::Raster { ch, error } => write!(f, "{ch:?}: raster {error:?}"),
         }
@@ -59,9 +80,21 @@ impl<'a> SfntGlyphs<'a> {
     /// Reads the first font in `bytes` (a collection's font 0)
     ///
     /// # Errors
-    /// [`SfntGlyphError::Parse`] when the bytes are not a font this reader reads
+    /// [`SfntGlyphError::UnsupportedFormat`] (with no char) when a table is in a format this reader does not
+    /// read, [`SfntGlyphError::Parse`] when the bytes are not a font
     pub fn parse(bytes: &'a [u8]) -> Result<Self, SfntGlyphError> {
-        let font = Font::parse(bytes, 0).map_err(SfntGlyphError::Parse)?;
+        let font = Font::parse(bytes, 0).map_err(|e| {
+            // an unknown sfnt version is the reader's word for bytes that are not a font at all, so it stays a
+            // Parse error; any other unsupported table is a font in a format this reader does not read
+            if e.kind == ErrorKind::Unsupported && e.context != "sfnt version" {
+                SfntGlyphError::UnsupportedFormat {
+                    ch: None,
+                    context: e.context,
+                }
+            } else {
+                SfntGlyphError::Parse(e)
+            }
+        })?;
         Ok(Self {
             upem: f32::from(font.units_per_em()),
             font,
@@ -70,8 +103,9 @@ impl<'a> SfntGlyphs<'a> {
 
     /// Whether the font maps `ch` to a glyph
     ///
-    /// A cmap that can not be read answers `false` here; [`Self::glyph`] and [`Self::outline`] report the
-    /// same read error as [`SfntGlyphError::Outline`] instead, so use them when the reason matters.
+    /// A cmap that can not be read, or a font with no Unicode subtable this reader reads, answers `false` here;
+    /// [`Self::glyph`] and [`Self::outline`] report why ([`SfntGlyphError::UnsupportedFormat`] /
+    /// [`SfntGlyphError::Outline`]), so use them when the reason matters.
     #[must_use]
     pub fn has(&self, ch: char) -> bool {
         matches!(self.font.glyph_index(ch as u32), Ok(Some(_)))
@@ -80,9 +114,25 @@ impl<'a> SfntGlyphs<'a> {
     /// The flattened outline of `ch` in em (y up), with its advance
     ///
     /// # Errors
-    /// [`SfntGlyphError::NotInFont`] or [`SfntGlyphError::Outline`]
+    /// [`SfntGlyphError::NotInFont`], [`SfntGlyphError::UnsupportedFormat`] (the font has no char map this
+    /// reader reads, or the glyph's outline is in a format it does not read) or [`SfntGlyphError::Outline`]
     pub fn outline(&self, ch: char) -> Result<OutlineGlyph, SfntGlyphError> {
-        let at = |error| SfntGlyphError::Outline { ch, error };
+        let at = |error: alice_sfnt::Error| {
+            if error.kind == ErrorKind::Unsupported {
+                SfntGlyphError::UnsupportedFormat {
+                    ch: Some(ch),
+                    context: error.context,
+                }
+            } else {
+                SfntGlyphError::Outline { ch, error }
+            }
+        };
+        if !self.font.has_unicode_cmap() {
+            return Err(SfntGlyphError::UnsupportedFormat {
+                ch: Some(ch),
+                context: "cmap (no Unicode subtable in a format this reader reads)",
+            });
+        }
         let gid = self
             .font
             .glyph_index(ch as u32)
@@ -107,7 +157,8 @@ impl<'a> SfntGlyphs<'a> {
     /// The glyph field of `ch`
     ///
     /// # Errors
-    /// [`SfntGlyphError::NotInFont`], [`SfntGlyphError::Outline`] or [`SfntGlyphError::Raster`]
+    /// [`SfntGlyphError::NotInFont`], [`SfntGlyphError::UnsupportedFormat`], [`SfntGlyphError::Outline`] or
+    /// [`SfntGlyphError::Raster`]
     pub fn glyph(&self, ch: char) -> Result<GlyphSdf, SfntGlyphError> {
         rasterize(&self.outline(ch)?).map_err(|error| SfntGlyphError::Raster { ch, error })
     }
