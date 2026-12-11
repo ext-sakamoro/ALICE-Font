@@ -253,12 +253,15 @@ fn crossings(p: &Piece, q: &Piece, out: &mut Vec<(f64, f64)>) {
     }
 }
 
+/// The cuts of one piece: the parameter along it and the grid point there
+type Cuts = Vec<(f64, [i32; 2])>;
+
 /// Two pieces that lie on one another along a stretch (rather than crossing at points): two lines on one line, or
 /// two quadratics with the same three points (either way round). For such a pair the subdivision of
 /// [`crossings`] would report every point of the shared stretch; instead the cuts are exact: each line is cut at
 /// the other's ends that lie strictly inside it (`t` along it, the end itself as the grid point), and a shared
 /// quadratic is not cut at all. `None` when the pair is not of this kind
-fn coincident(p: &CurveSegment, q: &CurveSegment) -> Option<[Vec<(f64, [i32; 2])>; 2]> {
+fn coincident(p: &CurveSegment, q: &CurveSegment) -> Option<[Cuts; 2]> {
     match (*p, *q) {
         (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) => {
             let cr = |o: [i32; 2], u: [i32; 2], v: [i32; 2]| {
