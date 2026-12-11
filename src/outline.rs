@@ -54,6 +54,7 @@ mod raster;
 #[cfg(feature = "sfnt")]
 pub mod sfnt;
 pub mod union;
+mod union_check;
 pub use raster::{
     rasterize, RasterizeError, RASTER_MAX_CONTOURS, RASTER_MAX_PIECES, RASTER_MAX_POINTS,
     TILE_EM_BOTTOM, TILE_EM_LEFT, TILE_EM_RIGHT, TILE_EM_TOP,

@@ -227,11 +227,10 @@ fn a_crossing_found_by_halving_is_a_vertex_of_both_curves() {
 }
 
 #[test]
-fn quadratics_the_rounding_made_cross_are_split_until_they_do_not() {
-    // two small random glyphs (from a search over random quadratic glyphs) whose rounded curves cross away from a
-    // shared end: the crossing links are split at the middle of their exact sub-curves and the split points join
-    // the hot pixels, until no two links cross; the union closes with every vertex balanced (without the splitting
-    // both are refused)
+fn quadratics_the_rounding_made_cross_become_line_chains() {
+    // small random glyphs (from a search over random quadratic glyphs) whose rounded curves crossed or touched away
+    // from a shared end: the quadratics behind the failing links are redrawn as line chains (within a step of the
+    // curve) and the union closes, every vertex balanced; the last glyph, a few steps across, ends all in lines
     let q = CurveSegment::Quad;
     let l = CurveSegment::Line;
     for contours in [
@@ -259,21 +258,6 @@ fn quadratics_the_rounding_made_cross_are_split_until_they_do_not() {
                 q([106, 34], [13, 1], [89, 148]),
             ],
         ],
-    ] {
-        let u = union_nonzero(&CurveGlyph::new('r', contours, 0).unwrap())
-            .unwrap_or_else(|e| panic!("{e}"));
-        let s: Vec<&CurveSegment> = u.contours().iter().flatten().collect();
-        for p in s.iter().map(|x| x.start()) {
-            assert_eq!(
-                s.iter().filter(|x| x.start() == p).count(),
-                s.iter().filter(|x| x.end() == p).count(),
-                "{p:?}"
-            );
-        }
-    }
-    // a glyph a few grid steps across, whose curves no split within the bound keeps apart: refused by name
-    let tiny = CurveGlyph::new(
-        't',
         vec![
             vec![
                 q([4, 0], [2, 2], [1, 1]),
@@ -286,19 +270,63 @@ fn quadratics_the_rounding_made_cross_are_split_until_they_do_not() {
                 q([0, 5], [1, 3], [3, 2]),
             ],
         ],
-        0,
-    )
-    .unwrap();
-    assert_eq!(
-        union_nonzero(&tiny),
-        Err(UnionError::RoundingCrossed { ch: 't' })
-    );
+    ] {
+        let u = union_nonzero(&CurveGlyph::new('r', contours, 0).unwrap())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s: Vec<&CurveSegment> = u.contours().iter().flatten().collect();
+        for p in s.iter().map(|x| x.start()) {
+            assert_eq!(
+                s.iter().filter(|x| x.start() == p).count(),
+                s.iter().filter(|x| x.end() == p).count(),
+                "{p:?}"
+            );
+        }
+    }
+}
+
+/// Two combs of `n` teeth (2 wide every 4, 4n long) laid across each other: n * n crossings of lines
+fn combs(n: i32) -> CurveGlyph {
+    let comb = |horizontal: bool| {
+        let len = 4 * n + 4;
+        let mut pts: Vec<[i32; 2]> = vec![[0, 0]];
+        for i in 0..n {
+            let x0 = 4 * i + 1;
+            pts.extend([[x0, 0], [x0, -len], [x0 + 2, -len], [x0 + 2, 0]]);
+        }
+        pts.extend([[4 * n + 1, 0], [4 * n + 1, 2], [0, 2]]);
+        let pts: Vec<[i32; 2]> = if horizontal {
+            pts.iter().map(|p| [-p[1] - 2, p[0]]).collect()
+        } else {
+            pts.iter().map(|p| [p[0], p[1] + len]).collect()
+        };
+        let k = pts.len();
+        (0..k)
+            .map(|i| CurveSegment::Line(pts[i], pts[(i + 1) % k]))
+            .collect::<Vec<_>>()
+    };
+    CurveGlyph::new('c', vec![comb(false), comb(true)], 10).unwrap()
 }
 
 #[test]
-fn a_glyph_beyond_the_piece_bound_is_refused_before_any_work() {
-    // 1025 squares are 4100 pieces, past MAX_UNION_PIECES (4096): refused by name, so a glyph from an untrusted
-    // font cannot make the all-pairs search take unbounded time; 1024 squares are within it
+fn many_crossings_are_bounded_by_the_work_budget() {
+    // the union of two crossed combs grows with n^2 crossings and more: every stage draws on MAX_UNION_WORK, so a
+    // large one is refused by name within a bounded time instead of running for minutes (100 teeth took 99 s
+    // before every stage drew on it); a small one is done
+    for (n, want_done) in [(10, true), (400, false)] {
+        let r = union_nonzero(&combs(n));
+        println!("combs {n}: {:?}", r.as_ref().map(|u| u.contours().len()));
+        if want_done {
+            assert!(r.is_ok(), "{r:?}");
+        } else {
+            assert_eq!(r.err(), Some(UnionError::TooComplex { ch: 'c' }));
+        }
+    }
+}
+
+#[test]
+fn a_glyph_beyond_the_work_bound_is_refused() {
+    // 1025 squares (4100 pieces): the all-pairs stages alone need more than MAX_UNION_WORK, refused by name before
+    // they run; 256 squares are within it
     let squares = |n: i32| {
         (0..n)
             .map(|i| rect(i * 20, 0, i * 20 + 10, 10))
@@ -309,8 +337,8 @@ fn a_glyph_beyond_the_piece_bound_is_refused_before_any_work() {
         union_nonzero(&over),
         Err(UnionError::TooComplex { ch: 'n' })
     );
-    let within = CurveGlyph::new('n', squares(1024), 0).unwrap();
-    assert_eq!(union_nonzero(&within).map(|u| u.contours().len()), Ok(1024));
+    let within = CurveGlyph::new('n', squares(256), 0).unwrap();
+    assert_eq!(union_nonzero(&within).map(|u| u.contours().len()), Ok(256));
 }
 
 #[test]
@@ -437,6 +465,6 @@ fn the_union_is_the_same_bytes_on_every_machine() {
     }
     assert!(hashed >= 150, "{hashed} glyphs hashed");
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    const PINNED: &str = "59b084bbb8aaa3fb9c12a1ff13768dc5ed940c8d3f4c8dfac59675a553dc93c4";
+    const PINNED: &str = "cd4304312db5ee1ed2cf7aef88517d0c44c511b683e8be2418a3132e67f2d767";
     assert_eq!(got, PINNED, "the union digest");
 }
