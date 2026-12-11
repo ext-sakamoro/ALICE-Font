@@ -87,13 +87,18 @@ fn dist_to(segs: &[CurveSegment], p: [f64; 2]) -> f64 {
 /// vertex: the points where the output's winding is not 0 or 1, and where it is non-zero but the input's is not
 /// (or the reverse) farther than 1.5 steps from the input
 fn check(g: &CurveGlyph, u: &CurveGlyph, range: i32, step: f64) -> (usize, usize, usize) {
+    check_box(g, u, [-1.0, -1.0, f(range) + 1.0, f(range) + 1.0], step)
+}
+
+/// As [`check`], over the box `[x0, y0, x1, y1]`
+fn check_box(g: &CurveGlyph, u: &CurveGlyph, b: [f64; 4], step: f64) -> (usize, usize, usize) {
     let ins: Vec<CurveSegment> = g.contours().iter().flatten().copied().collect();
     let outs: Vec<CurveSegment> = u.contours().iter().flatten().copied().collect();
     let mut samples: Vec<[f64; 2]> = Vec::new();
-    let mut y = -1.0 + 0.1371;
-    while y < f(range) + 1.0 {
-        let mut x = -1.0 + 0.0613;
-        while x < f(range) + 1.0 {
+    let mut y = b[1] + 0.1371 * step;
+    while y < b[3] {
+        let mut x = b[0] + 0.0613 * step;
+        while x < b[2] {
             samples.push([x, y]);
             x += step;
         }
@@ -228,8 +233,11 @@ fn two_curves_crossing_inside_their_shared_vertex_pixel_do_not_overlap() {
     )
     .unwrap();
     if let Ok(u) = union_nonzero(&g) {
-        let (n, o, c) = check(&g, &u, 1000, 8.0);
-        assert!(n > 10_000, "{n} samples");
-        assert_eq!((o, c), (0, 0), "{:?}", u.contours());
+        // the crossing sits a third of a step from the shared vertex: a fine grid over the vertex's few pixels, and
+        // a coarse one over the whole glyph
+        let (n, o, c) = check_box(&g, &u, [-3.0, -3.0, 4.0, 3.0], 1.0 / 64.0);
+        let (m, p, d) = check(&g, &u, 1000, 8.0);
+        assert!(n > 100_000 && m > 10_000, "{n} + {m} samples");
+        assert_eq!((o + p, c + d), (0, 0), "{:?}", u.contours());
     }
 }
