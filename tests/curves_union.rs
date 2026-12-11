@@ -1,0 +1,194 @@
+//! outline::union: the non-zero filled region as contours that do not overlap.
+//!
+//! oracle: closed forms for rectangles (union area, a hole kept), and for a real glyph the independent
+//! coverage reference (`outline::coverage_ref`, chords + slabs, non-zero) of the original contours: the union's
+//! own coverage per pixel and its plain signed-area sum must match it within the rounding bound.
+#![cfg(all(feature = "sfnt", feature = "coverage-reference"))]
+
+use alice_font::outline::coverage_ref::{coverage_image, RefSegment};
+use alice_font::outline::curves::{CurveGlyph, CurveSegment, GRID_PER_EM};
+use alice_font::outline::sfnt::SfntGlyphs;
+use alice_font::outline::union::union_nonzero;
+use sha2::{Digest, Sha256};
+
+const FONT: &[u8] = include_bytes!("../tools/real-font-join/fixtures/letter-subset.ttf");
+const PAGE: &str = include_str!("../tools/real-font-join/fixtures/letter.txt");
+
+fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<CurveSegment> {
+    vec![
+        CurveSegment::Line([x0, y0], [x1, y0]),
+        CurveSegment::Line([x1, y0], [x1, y1]),
+        CurveSegment::Line([x1, y1], [x0, y1]),
+        CurveSegment::Line([x0, y1], [x0, y0]),
+    ]
+}
+
+/// exact signed area of closed contours of lines and quadratics (shoelace + 2/3 of each quadratic's triangle)
+fn area(g: &CurveGlyph) -> f64 {
+    let cr = |a: [i32; 2], b: [i32; 2]| {
+        f64::from(a[0]) * f64::from(b[1]) - f64::from(b[0]) * f64::from(a[1])
+    };
+    let mut s = 0.0;
+    for c in g.contours() {
+        for seg in c {
+            match *seg {
+                CurveSegment::Line(a, b) => s += cr(a, b) / 2.0,
+                CurveSegment::Quad(a, b, d) => {
+                    s += cr(a, d) / 2.0;
+                    s += (f64::from(b[0] - a[0]) * f64::from(d[1] - a[1])
+                        - f64::from(d[0] - a[0]) * f64::from(b[1] - a[1]))
+                        / 3.0;
+                }
+            }
+        }
+    }
+    s
+}
+
+/// the contours in pixel units: `px` pixels per em, offset so the glyph box starts at pixel 0
+fn to_ref(g: &CurveGlyph, px: f64, off: [f64; 2]) -> Vec<Vec<RefSegment>> {
+    let k = px / f64::from(GRID_PER_EM);
+    let p = |q: [i32; 2]| [f64::from(q[0]) * k + off[0], f64::from(q[1]) * k + off[1]];
+    g.contours()
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|s| match *s {
+                    CurveSegment::Line(a, b) => RefSegment::Line(p(a), p(b)),
+                    CurveSegment::Quad(a, b, d) => RefSegment::Quad(p(a), p(b), p(d)),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn overlapping_rectangles_become_one_contour_of_their_union() {
+    // two 1000-square overlapping by 500 x 1000, same direction: union area 1500 x 1000, one contour
+    let g = CurveGlyph::new(
+        'x',
+        vec![rect(0, 0, 1000, 1000), rect(500, 0, 1500, 1000)],
+        0,
+    )
+    .unwrap();
+    let u = union_nonzero(&g).unwrap();
+    assert_eq!(u.contours().len(), 1, "{:?}", u.contours());
+    assert_eq!(area(&u), 1_500_000.0);
+    // a crossing (plus sign) of two bars: 3 x 1 + 3 x 1 - 1 x 1 = 5 squares of 1000
+    let plus = CurveGlyph::new(
+        '+',
+        vec![rect(0, 1000, 3000, 2000), rect(1000, 0, 2000, 3000)],
+        0,
+    )
+    .unwrap();
+    let u = union_nonzero(&plus).unwrap();
+    assert_eq!(u.contours().len(), 1);
+    assert_eq!(area(&u), 5_000_000.0);
+}
+
+#[test]
+fn a_hole_stays_a_hole_and_separate_contours_stay_apart() {
+    let mut inner = rect(250, 250, 750, 750);
+    inner.reverse();
+    let inner: Vec<CurveSegment> = inner
+        .into_iter()
+        .map(|s| match s {
+            CurveSegment::Line(a, b) => CurveSegment::Line(b, a),
+            q => q,
+        })
+        .collect();
+    let g = CurveGlyph::new('o', vec![rect(0, 0, 1000, 1000), inner], 0).unwrap();
+    let u = union_nonzero(&g).unwrap();
+    assert_eq!(u.contours().len(), 2);
+    assert_eq!(area(&u), 1_000_000.0 - 250_000.0);
+    let apart =
+        CurveGlyph::new('=', vec![rect(0, 0, 100, 100), rect(200, 0, 300, 100)], 0).unwrap();
+    assert_eq!(union_nonzero(&apart).unwrap().contours().len(), 2);
+}
+
+/// The glyph with a copy of itself moved by (300, 200) grid steps laid over it: real curves that overlap (the
+/// font's own glyphs have no overlapping contours, so this is how the union meets real curve crossings)
+fn overlaid(g: &CurveGlyph) -> CurveGlyph {
+    let m = |p: [i32; 2]| [p[0] + 300, p[1] + 200];
+    let mut cs = g.contours().to_vec();
+    cs.extend(g.contours().iter().map(|c| {
+        c.iter()
+            .map(|s| match *s {
+                CurveSegment::Line(a, b) => CurveSegment::Line(m(a), m(b)),
+                CurveSegment::Quad(a, b, d) => CurveSegment::Quad(m(a), m(b), m(d)),
+            })
+            .collect::<Vec<_>>()
+    }));
+    CurveGlyph::new(g.codepoint(), cs, g.advance()).unwrap()
+}
+
+#[test]
+fn real_glyphs_keep_their_coverage_and_lose_their_overlaps() {
+    // each page glyph overlaid with a moved copy of itself; per pixel at 48 px per em, the union's coverage
+    // equals the overlaid glyph's (both by the reference, non-zero) within the rounding bound, and the union's
+    // plain signed area equals the overlaid glyph's filled area
+    let f = SfntGlyphs::parse(FONT).unwrap();
+    let px = 48.0;
+    let size = 64u32;
+    let off = [8.0, 12.0];
+    let mut overlapped = 0;
+    let mut compared = 0usize;
+    for ch in PAGE.chars().filter(|c| !c.is_whitespace()) {
+        let g = overlaid(&f.curves(ch).unwrap());
+        let u = union_nonzero(&g).unwrap_or_else(|e| panic!("{e}"));
+        let a = coverage_image(&to_ref(&g, px, off), size, size, 64);
+        let b = coverage_image(&to_ref(&u, px, off), size, size, 64);
+        // a crossing moves at most half a grid step: at 48 px per em that is 48 / 8192 px, so a pixel's
+        // coverage moves at most that much per unit of cut length inside it (taken as 4 px here) plus the
+        // reference's own flattening at n = 64
+        let bound = 4.0 * px / 8192.0 + 1e-3;
+        for (x, y) in a.iter().zip(&b) {
+            assert!((x - y).abs() <= bound, "{ch:?}: {x} vs {y} (bound {bound})");
+            compared += 1;
+        }
+        let filled: f64 =
+            a.iter().sum::<f64>() * f64::from(GRID_PER_EM) * f64::from(GRID_PER_EM) / (px * px);
+        let summed = area(&u).abs();
+        assert!(
+            (filled - summed).abs() <= filled * 1e-3 + 2.0e4,
+            "{ch:?}: filled {filled}, summed {summed}"
+        );
+        if area(&g).abs() > summed + 1.0 {
+            overlapped += 1;
+        }
+    }
+    assert!(compared > 0);
+    // most overlaid glyphs overlap themselves (their plain sum exceeds the filled area)
+    assert!(overlapped > 100, "{overlapped} glyphs overlapped");
+}
+
+#[test]
+fn the_union_is_the_same_bytes_on_every_machine() {
+    // the union of every overlaid page glyph, its points in order, hashed: a change detector (the oracles above check
+    // correctness), pinned from a run of this code and recomputed on every CI machine (x86_64 and arm64), so the
+    // same font gives the same bytes everywhere
+    let f = SfntGlyphs::parse(FONT).unwrap();
+    let mut h = Sha256::new();
+    for ch in PAGE.chars().filter(|c| !c.is_whitespace()) {
+        // the overlaid glyph, so the cuts and their rounding are in the bytes
+        let g = overlaid(&f.curves(ch).unwrap());
+        let u = union_nonzero(&g).unwrap();
+        for c in u.contours() {
+            for s in c {
+                let pts: &[[i32; 2]] = match s {
+                    CurveSegment::Line(a, b) => &[*a, *b],
+                    CurveSegment::Quad(a, b, d) => &[*a, *b, *d],
+                };
+                for p in pts {
+                    h.update(p[0].to_le_bytes());
+                    h.update(p[1].to_le_bytes());
+                }
+            }
+            h.update(b"|");
+        }
+        assert_eq!(union_nonzero(&g).unwrap(), u, "{ch:?} twice");
+    }
+    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    const PINNED: &str = "c818207e603afb6b623e0c87647581b7912e5d6b201246927defcfa4dba7a8b3";
+    assert_eq!(got, PINNED, "the union digest");
+}
