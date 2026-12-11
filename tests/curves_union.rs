@@ -207,7 +207,9 @@ fn the_union_is_the_same_bytes_on_every_machine() {
     // same font gives the same bytes everywhere
     let f = SfntGlyphs::parse(FONT).unwrap();
     let mut h = Sha256::new();
+    let mut hashed = 0usize;
     for ch in PAGE.chars().filter(|c| !c.is_whitespace()) {
+        hashed += 1;
         // the overlaid glyph, so the cuts and their rounding are in the bytes
         let g = overlaid(&f.curves(ch).unwrap());
         let u = union_nonzero(&g).unwrap();
@@ -226,6 +228,7 @@ fn the_union_is_the_same_bytes_on_every_machine() {
         }
         assert_eq!(union_nonzero(&g).unwrap(), u, "{ch:?} twice");
     }
+    assert!(hashed >= 150, "{hashed} glyphs hashed");
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     const PINNED: &str = "c818207e603afb6b623e0c87647581b7912e5d6b201246927defcfa4dba7a8b3";
     assert_eq!(got, PINNED, "the union digest");
