@@ -341,6 +341,32 @@ mod tests {
     }
 
     #[test]
+    fn chords_that_cross_inside_the_pixel_are_cut_there() {
+        // two same-direction triangles whose slanted sides cross at (0.5, 0.5): y < 1 − x and y < x; the
+        // union is ∫ max(x, 1 − x) dx over [0, 1] = 3/4 (the overlap, winding 2, counts once)
+        let a = alloc::vec![
+            RefSegment::Line([0.0, 0.0], [1.0, 0.0]),
+            RefSegment::Line([1.0, 0.0], [0.0, 1.0]),
+            RefSegment::Line([0.0, 1.0], [0.0, 0.0]),
+        ];
+        let b = alloc::vec![
+            RefSegment::Line([0.0, 0.0], [1.0, 0.0]),
+            RefSegment::Line([1.0, 0.0], [1.0, 1.0]),
+            RefSegment::Line([1.0, 1.0], [0.0, 0.0]),
+        ];
+        assert!((pixel_coverage(&[a, b], PX, 1) - 0.75).abs() < 1e-15);
+        // a bow tie (one contour crossing itself at the centre): the two side triangles, of opposite
+        // winding, are both filled under the non-zero rule: 1/4 + 1/4
+        let bow = [alloc::vec![
+            RefSegment::Line([0.0, 0.0], [1.0, 1.0]),
+            RefSegment::Line([1.0, 1.0], [1.0, 0.0]),
+            RefSegment::Line([1.0, 0.0], [0.0, 1.0]),
+            RefSegment::Line([0.0, 1.0], [0.0, 0.0]),
+        ]];
+        assert!((pixel_coverage(&bow, PX, 1) - 0.5).abs() < 1e-15);
+    }
+
+    #[test]
     fn a_parabolic_segment_covers_two_thirds_of_its_triangle() {
         // Archimedes: the region between the chord P0 P2 and the quadratic is 2/3 of the triangle P0 P1 P2
         // (here 2/3 x 0.5 x 1 x 1 = 1/3); closed with the chord, inside the unit pixel
