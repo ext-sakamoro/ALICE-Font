@@ -315,6 +315,128 @@ fn share_a_stretch(p: &CurveSegment, q: &CurveSegment) -> bool {
     }
 }
 
+/// Where two lines not on one line meet, exactly: the parameter along each and the meeting point rounded to the
+/// grid (ties away from zero), from integer cross products; `None` when they do not meet
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "the rounded point lies on both lines, within the grid's i32 range; t is a ratio of two products of \
+              grid differences, both far inside f64's exact integers"
+)]
+fn line_crossing(
+    a: [i32; 2],
+    b: [i32; 2],
+    c: [i32; 2],
+    d: [i32; 2],
+) -> Option<(f64, f64, [i32; 2])> {
+    let cr = |u: [i64; 2], v: [i64; 2]| u[0] * v[1] - u[1] * v[0];
+    let sub = |u: [i32; 2], v: [i32; 2]| [i64::from(u[0] - v[0]), i64::from(u[1] - v[1])];
+    let (r, q, w) = (sub(b, a), sub(d, c), sub(c, a));
+    let mut den = cr(r, q);
+    if den == 0 {
+        return None;
+    }
+    // a + t r = c + u q: t = (w x q) / (r x q), u = (w x r) / (r x q)
+    let (mut tn, mut un) = (cr(w, q), cr(w, r));
+    if den < 0 {
+        (den, tn, un) = (-den, -tn, -un);
+    }
+    if tn < 0 || tn > den || un < 0 || un > den {
+        return None;
+    }
+    // the nearest grid point to (a * den + r * tn) / den, ties away from zero
+    let round = |n: i128, d: i128| {
+        if n >= 0 {
+            (2 * n + d) / (2 * d)
+        } else {
+            -((-2 * n + d) / (2 * d))
+        }
+    };
+    let (den128, tn128) = (i128::from(den), i128::from(tn));
+    let at = |k: usize| round(i128::from(a[k]) * den128 + i128::from(r[k]) * tn128, den128) as i32;
+    Some((
+        tn as f64 / den as f64,
+        un as f64 / den as f64,
+        [at(0), at(1)],
+    ))
+}
+
+/// A lower bound of the distance from `m` (a point on piece `k`) to every piece not on the same line or curve as
+/// `k`, up to [`SIDE_OFFSET_GRID`] (farther pieces cannot reach the side test)
+fn clearance(pieces: &[Piece], segs: &[CurveSegment], k: usize, m: [f64; 2]) -> f64 {
+    fn to_box(b: [f64; 4], m: [f64; 2]) -> f64 {
+        let dx = max(max(b[0] - m[0], m[0] - b[2]), 0.0);
+        let dy = max(max(b[1] - m[1], m[1] - b[3]), 0.0);
+        alice_det_math::ops::sqrt64(dx * dx + dy * dy)
+    }
+    fn to_line(p: &Piece, m: [f64; 2]) -> f64 {
+        let (d, e) = (
+            [p.b[0] - p.a[0], p.b[1] - p.a[1]],
+            [m[0] - p.a[0], m[1] - p.a[1]],
+        );
+        let l2 = d[0] * d[0] + d[1] * d[1];
+        let t = if l2 == 0.0 {
+            0.0
+        } else {
+            ((e[0] * d[0] + e[1] * d[1]) / l2).clamp(0.0, 1.0)
+        };
+        let (x, y) = (e[0] - t * d[0], e[1] - t * d[1]);
+        alice_det_math::ops::sqrt64(x * x + y * y)
+    }
+    // a monotone quadratic lies in the box of its ends: halve it while `m` is inside the box
+    fn to_quad(p: &Piece, m: [f64; 2], depth: u32) -> f64 {
+        let d = to_box(p.bbox(), m);
+        if d > 0.0 || depth >= MAX_CROSS_DEPTH {
+            return d;
+        }
+        min(
+            to_quad(&p.sub(0.0, 0.5), m, depth + 1),
+            to_quad(&p.sub(0.5, 1.0), m, depth + 1),
+        )
+    }
+    let mut near = SIDE_OFFSET_GRID;
+    for (j, p) in pieces.iter().enumerate() {
+        if j == k || to_box(p.bbox(), m) >= near || coincident(&segs[k], &segs[j]).is_some() {
+            continue;
+        }
+        near = min(
+            near,
+            if p.line {
+                to_line(p, m)
+            } else {
+                to_quad(p, m, 0)
+            },
+        );
+    }
+    near
+}
+
+/// Where two grid lines that are not on one line meet, exactly (integer orientation signs): `None` when they do
+/// not meet, `Some(Some(p))` when they meet at an end `p` of one of them, `Some(None)` when they cross inside both
+fn lines_meet(a: [i32; 2], b: [i32; 2], c: [i32; 2], d: [i32; 2]) -> Option<Option<[i32; 2]>> {
+    let orient = |o: [i32; 2], u: [i32; 2], v: [i32; 2]| {
+        (i64::from(u[0] - o[0]) * i64::from(v[1] - o[1])
+            - i64::from(u[1] - o[1]) * i64::from(v[0] - o[0]))
+        .signum()
+    };
+    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
+    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
+    if o1 * o2 > 0 || o3 * o4 > 0 {
+        return None;
+    }
+    Some(if o1 == 0 {
+        Some(c)
+    } else if o2 == 0 {
+        Some(d)
+    } else if o3 == 0 {
+        Some(a)
+    } else if o4 == 0 {
+        Some(b)
+    } else {
+        None
+    })
+}
+
 /// The nearest grid point, ties away from zero
 #[allow(
     clippy::cast_possible_truncation,
@@ -361,21 +483,26 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
                 cuts[j].extend(cj);
                 continue;
             }
+            // two lines meet at a rational point, found exactly and rounded once, so lines that lie on one another
+            // are cut at the same grid point where they meet a third (a crossing found by subdivision on each could
+            // round to neighbouring points)
+            if let (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) = (segs[i], segs[j]) {
+                if let Some((ti, tj, pt)) = line_crossing(a, b, c, d) {
+                    cuts[i].push((ti, pt));
+                    cuts[j].push((tj, pt));
+                }
+                continue;
+            }
             let mut found = Vec::new();
             crossings(&pieces[i], &pieces[j], &mut found);
             for (ti, tj) in found {
+                // both pieces are cut at the crossing's own parameters, even where it rounds onto an end of one: the
+                // side test below reads the exact sub-curve between cuts, so a crossing left uncut would make it judge
+                // two stretches (maybe on different sides of a neighbour) as one; a cut that rounds onto the point
+                // before it leaves an empty piece, which is dropped
                 let pt = snap(pieces[i].at(ti));
-                // a crossing at a shared end is not a cut
-                let at_end = |s: &CurveSegment| pt == s.start() || pt == s.end();
-                if at_end(&segs[i]) && at_end(&segs[j]) {
-                    continue;
-                }
-                if !at_end(&segs[i]) {
-                    cuts[i].push((ti, pt));
-                }
-                if !at_end(&segs[j]) {
-                    cuts[j].push((tj, pt));
-                }
+                cuts[i].push((ti, pt));
+                cuts[j].push((tj, pt));
             }
         }
     }
@@ -384,7 +511,6 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
     for (k, s) in segs.iter().enumerate() {
         let mut c = core::mem::take(&mut cuts[k]);
         c.sort_by(|x, y| x.0.total_cmp(&y.0));
-        c.dedup_by(|x, y| x.1 == y.1);
         let mut start = s.start();
         let mut t_prev = 0.0;
         for (t, pt) in c.into_iter().chain(core::iter::once((1.0, s.end()))) {
@@ -405,7 +531,7 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
     // 3. keep the boundary pieces, filled side on the left: the side test runs on the exact sub-curve the cut
     // piece came from (its middle and tangent before rounding), a hair off it, against the pieces before any cut,
     // so the rounding of the ends cannot put the test point on the wrong side of a neighbouring curve
-    let mut boundary: Vec<CurveSegment> = Vec::new();
+    let mut boundary: Vec<(CurveSegment, usize)> = Vec::new();
     for &(s, k, t0, t1) in &cut {
         let tm = (t0 + t1) / 2.0;
         let m = pieces[k].at(tm);
@@ -414,30 +540,49 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
         if len == 0.0 {
             continue;
         }
-        let n = [
-            -g[1] / len * SIDE_OFFSET_GRID,
-            g[0] / len * SIDE_OFFSET_GRID,
-        ];
+        // a hair off: SIDE_OFFSET_GRID, or a quarter of the way to the nearest other piece where that is closer (a
+        // sliver narrower than the hair near a vertex would otherwise read as outside on both sides)
+        let off = SIDE_OFFSET_GRID.min(clearance(&pieces, &segs, k, m) / 4.0);
+        let n = [-g[1] / len * off, g[0] / len * off];
         let left = winding(&pieces, [m[0] + n[0], m[1] + n[1]]) != 0;
         let right = winding(&pieces, [m[0] - n[0], m[1] - n[1]]) != 0;
         match (left, right) {
-            (true, false) => boundary.push(s),
-            (false, true) => boundary.push(match s {
-                CurveSegment::Line(a, b) => CurveSegment::Line(b, a),
-                CurveSegment::Quad(a, c, b) => CurveSegment::Quad(b, c, a),
-            }),
+            (true, false) => boundary.push((s, k)),
+            (false, true) => boundary.push((
+                match s {
+                    CurveSegment::Line(a, b) => CurveSegment::Line(b, a),
+                    CurveSegment::Quad(a, c, b) => CurveSegment::Quad(b, c, a),
+                },
+                k,
+            )),
             _ => {}
         }
     }
-    // a stretch drawn twice the same way round (two contours sharing an edge, both filled on the same side) is one
-    // boundary piece
-    let mut once: Vec<CurveSegment> = Vec::with_capacity(boundary.len());
-    for s in boundary {
-        if !once.contains(&s) {
-            once.push(s);
+    // a stretch drawn twice the same way round (two contours sharing an edge, both filled on the same side: two
+    // pieces that lie on one another before rounding) is one boundary piece; two pieces that only round onto the same
+    // grid piece both stay, so every grid point keeps as many pieces going out as coming in
+    let mut once: Vec<(CurveSegment, usize)> = Vec::with_capacity(boundary.len());
+    for (s, k) in boundary {
+        if !once
+            .iter()
+            .any(|&(o, m)| o == s && coincident(&segs[m], &segs[k]).is_some())
+        {
+            once.push((s, k));
         }
     }
-    let boundary = once;
+    // a grid piece kept once each way round bounds nothing (a sliver the rounding closed): both go
+    let mut boundary: Vec<CurveSegment> = Vec::with_capacity(once.len());
+    for (s, _) in once {
+        let back = match s {
+            CurveSegment::Line(a, b) => CurveSegment::Line(b, a),
+            CurveSegment::Quad(a, c, b) => CurveSegment::Quad(b, c, a),
+        };
+        if let Some(at) = boundary.iter().position(|&o| o == back) {
+            boundary.swap_remove(at);
+        } else {
+            boundary.push(s);
+        }
+    }
     // the rounding check: no two boundary pieces may cross away from their shared ends
     let bp: Vec<Piece> = boundary.iter().map(Piece::of).collect();
     for i in 0..bp.len() {
@@ -451,17 +596,24 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
                 }
                 continue;
             }
+            // the only meeting allowed is at an end both pieces have: a vertex that moved in the rounding can land
+            // on (or across) a neighbour, which then meets it next to one piece's end only
+            let (si, sj) = (&boundary[i], &boundary[j]);
+            let shared = |p: [i32; 2]| {
+                (p == si.start() || p == si.end()) && (p == sj.start() || p == sj.end())
+            };
+            if let (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) = (*si, *sj) {
+                if let Some(meet) = lines_meet(a, b, c, d) {
+                    if meet.is_none_or(|p| !shared(p)) {
+                        return Err(UnionError::RoundingCrossed { ch });
+                    }
+                }
+                continue;
+            }
             let mut found = Vec::new();
             crossings(&bp[i], &bp[j], &mut found);
             for (ti, _) in found {
-                let pt = snap(bp[i].at(ti));
-                let ends = [
-                    boundary[i].start(),
-                    boundary[i].end(),
-                    boundary[j].start(),
-                    boundary[j].end(),
-                ];
-                if !ends.contains(&pt) {
+                if !shared(snap(bp[i].at(ti))) {
                     return Err(UnionError::RoundingCrossed { ch });
                 }
             }
