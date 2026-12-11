@@ -135,7 +135,8 @@ fn check_box(g: &CurveGlyph, u: &CurveGlyph, b: [f64; 4], step: f64) -> (usize, 
 }
 
 /// Random glyphs: 2 or 3 contours of 3 to 5 corners in a square of side 8 to 87, each side a line (one in three) or
-/// a quadratic with a random control point
+/// a quadratic with a random control point; a side between equal corners is skipped and the gap it leaves is
+/// closed by a line (so a contour can double back on itself)
 fn random_glyphs(n: usize) -> Vec<(i32, Vec<Vec<CurveSegment>>)> {
     let mut st: u64 = 0x2545_f491_4f6c_dd1d;
     let mut rnd = |n: i32| {
@@ -149,25 +150,36 @@ fn random_glyphs(n: usize) -> Vec<(i32, Vec<Vec<CurveSegment>>)> {
         let range = 8 + rnd(80);
         let mut contours = Vec::new();
         for _ in 0..(2 + rnd(2)) {
-            let k = 3 + rnd(3);
+            let k = usize::try_from(3 + rnd(3)).unwrap();
             let pts: Vec<[i32; 2]> = (0..k).map(|_| [rnd(range), rnd(range)]).collect();
-            let mut c = Vec::new();
-            let mut cur = pts[0];
-            for i in 0..pts.len() {
-                let b = pts[(i + 1) % pts.len()];
-                if cur == b {
+            let mut sides = Vec::new();
+            for i in 0..k {
+                let (a, b) = (pts[i], pts[(i + 1) % k]);
+                if a == b {
                     continue;
                 }
                 if rnd(3) == 0 {
-                    c.push(CurveSegment::Line(cur, b));
+                    sides.push(CurveSegment::Line(a, b));
                 } else {
-                    c.push(CurveSegment::Quad(cur, [rnd(range), rnd(range)], b));
+                    sides.push(CurveSegment::Quad(a, [rnd(range), rnd(range)], b));
                 }
-                cur = b;
             }
-            if c.len() >= 2 && cur == pts[0] {
-                contours.push(c);
+            if sides.len() < 2 {
+                continue;
             }
+            let mut chain = Vec::new();
+            let mut cur = sides[0].start();
+            for s in &sides {
+                if s.start() != cur {
+                    chain.push(CurveSegment::Line(cur, s.start()));
+                }
+                chain.push(*s);
+                cur = s.end();
+            }
+            if cur != sides[0].start() {
+                chain.push(CurveSegment::Line(cur, sides[0].start()));
+            }
+            contours.push(chain);
         }
         if !contours.is_empty() {
             out.push((range, contours));
@@ -207,6 +219,43 @@ fn the_union_of_random_curve_glyphs_overlaps_nowhere() {
         "{ok} glyphs, {samples} samples"
     );
     assert_eq!((overlapped, changed), (0, 0), "{first}");
+}
+
+#[test]
+fn random_curve_glyphs_are_all_drawn() {
+    // 3000 random glyphs of lines and quadratics, a few dozen steps across, wild controls (self-crossing contours,
+    // nearly touching curves, fans of curves through one pixel): none is refused, and every output closes (as many
+    // pieces leave each grid point as arrive). The repairs that turn quadratics into lines near a failing piece, an
+    // open point or a knot of pixels are what keep these from being refused
+    let (mut ok, mut refused, mut open) = (0usize, 0usize, 0usize);
+    let mut first = String::new();
+    for (_, contours) in random_glyphs(3000) {
+        let Ok(g) = CurveGlyph::new('q', contours.clone(), 10) else {
+            continue;
+        };
+        match union_nonzero(&g) {
+            Ok(u) => {
+                ok += 1;
+                let s: Vec<CurveSegment> = u.contours().iter().flatten().copied().collect();
+                if s.iter().any(|x| {
+                    let p = x.start();
+                    s.iter().filter(|y| y.start() == p).count()
+                        != s.iter().filter(|y| y.end() == p).count()
+                }) {
+                    open += 1;
+                }
+            }
+            Err(e) => {
+                refused += 1;
+                if first.is_empty() {
+                    first = format!("{e}: {contours:?}");
+                }
+            }
+        }
+    }
+    println!("random curve glyphs: drawn {ok}, refused {refused}, open {open}");
+    assert!(ok >= 2900, "{ok} drawn");
+    assert_eq!((refused, open), (0, 0), "{first}");
 }
 
 #[test]
