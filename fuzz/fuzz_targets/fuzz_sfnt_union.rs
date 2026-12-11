@@ -4,7 +4,7 @@
 //! fuzz/seeds/fuzz_sfnt_font/). The code point's glyph is read as curves and its union taken twice: as it is, and
 //! laid over a copy of itself moved by an offset from the code point's upper bytes (so the crossings, the rounding
 //! and the splitting run on real font curves). Every outcome is `Ok` or a named `UnionError`; nothing may panic.
-//! Time and memory are bounded by the union's own caps (MAX_UNION_PIECES, MAX_UNION_WORK, MAX_SPLIT_ROUNDS) and
+//! Time and memory are bounded by the union's work budget (MAX_UNION_WORK, drawn by every stage) and
 //! checked by the job's -timeout and -rss_limit_mb.
 
 #![no_main]
