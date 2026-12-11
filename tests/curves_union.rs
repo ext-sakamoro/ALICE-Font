@@ -8,7 +8,7 @@
 use alice_font::outline::coverage_ref::{coverage_image, RefSegment};
 use alice_font::outline::curves::{CurveGlyph, CurveSegment, GRID_PER_EM};
 use alice_font::outline::sfnt::SfntGlyphs;
-use alice_font::outline::union::union_nonzero;
+use alice_font::outline::union::{union_nonzero, UnionError};
 use sha2::{Digest, Sha256};
 
 const FONT: &[u8] = include_bytes!("../tools/real-font-join/fixtures/letter-subset.ttf");
@@ -137,6 +137,152 @@ fn a_hole_stays_a_hole_and_separate_contours_stay_apart() {
     assert_eq!(union_nonzero(&apart).unwrap().contours().len(), 2);
 }
 
+#[test]
+fn three_quadratics_through_one_point_meet_there_once() {
+    // three lenses whose curved sides all pass through (500, 500) (the middle of each quadratic: (a + 2c + b) / 4);
+    // the crossings found by halving each pair land in one pixel, which every curve goes through: the union closes,
+    // and its area matches the reference within the rounding bound
+    let lens = |a: [i32; 2], b: [i32; 2]| {
+        let c = [(2000 - a[0] - b[0]) / 2, (2000 - a[1] - b[1]) / 2];
+        assert_eq!(
+            [a[0] + 2 * c[0] + b[0], a[1] + 2 * c[1] + b[1]],
+            [2000, 2000]
+        );
+        vec![CurveSegment::Quad(a, c, b), CurveSegment::Line(b, a)]
+    };
+    let g = CurveGlyph::new(
+        'y',
+        vec![
+            lens([0, 400], [1000, 400]),
+            lens([400, 0], [400, 1000]),
+            lens([100, 1000], [1000, 100]),
+        ],
+        0,
+    )
+    .unwrap();
+    let u = union_nonzero(&g).unwrap_or_else(|e| panic!("{e}"));
+    let pts: Vec<[i32; 2]> = u
+        .contours()
+        .iter()
+        .flatten()
+        .map(CurveSegment::start)
+        .collect();
+    assert!(pts.contains(&[500, 500]), "{:?}", u.contours());
+    let px = 64.0;
+    let a = coverage_image(&to_ref(&g, px, [2.0, 2.0]), 24, 24, 64);
+    let filled: f64 =
+        a.iter().sum::<f64>() * f64::from(GRID_PER_EM) * f64::from(GRID_PER_EM) / (px * px);
+    // each moved point moves the region by at most half a diagonal step along the curves next to it; the
+    // reference flattens each quadratic into 64 chords
+    assert!(
+        (filled - area(&u)).abs() <= 0.02 * filled,
+        "filled {filled}, union {}",
+        area(&u)
+    );
+}
+
+#[test]
+fn a_crossing_found_by_halving_is_a_vertex_of_both_curves() {
+    // two small random contours (from the same search) where a crossing found by halving lands in a pixel one of
+    // its curves only touches a hair off: the pixel is put on both curves at the crossing, so the union closes and
+    // every vertex has as many pieces going out as coming in (left to each curve's own test, the rounded curves
+    // cross and the union is refused)
+    let q = CurveSegment::Quad;
+    let l = CurveSegment::Line;
+    for contours in [
+        vec![
+            vec![
+                q([65, 4], [96, 26], [105, 86]),
+                l([105, 86], [100, 65]),
+                q([100, 65], [12, 38], [65, 4]),
+            ],
+            vec![
+                q([6, 18], [104, 49], [72, 71]),
+                l([72, 71], [93, 14]),
+                q([93, 14], [108, 61], [6, 18]),
+            ],
+        ],
+        vec![
+            vec![
+                q([35, 48], [54, 32], [57, 53]),
+                l([57, 53], [11, 51]),
+                q([11, 51], [57, 15], [35, 48]),
+            ],
+            vec![
+                q([55, 26], [33, 26], [22, 29]),
+                l([22, 29], [47, 37]),
+                q([47, 37], [24, 40], [55, 26]),
+            ],
+        ],
+    ] {
+        let u = union_nonzero(&CurveGlyph::new('h', contours, 0).unwrap())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s: Vec<&CurveSegment> = u.contours().iter().flatten().collect();
+        for p in s.iter().map(|x| x.start()) {
+            let out = s.iter().filter(|x| x.start() == p).count();
+            let into = s.iter().filter(|x| x.end() == p).count();
+            assert_eq!(out, into, "{p:?}");
+        }
+    }
+}
+
+#[test]
+fn quadratics_the_rounding_would_make_cross_are_refused() {
+    // two small random contours (from a search over random quadratic glyphs) whose rounded curves would cross away
+    // from a shared end: the union is refused by name, not mended
+    let g = CurveGlyph::new(
+        'r',
+        vec![
+            vec![
+                CurveSegment::Quad([36, 12], [5, 106], [87, 98]),
+                CurveSegment::Line([87, 98], [40, 10]),
+                CurveSegment::Quad([40, 10], [89, 92], [36, 12]),
+            ],
+            vec![
+                CurveSegment::Quad([83, 27], [8, 92], [82, 32]),
+                CurveSegment::Line([82, 32], [102, 12]),
+                CurveSegment::Quad([102, 12], [1, 72], [83, 27]),
+            ],
+        ],
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        union_nonzero(&g),
+        Err(UnionError::RoundingCrossed { ch: 'r' })
+    );
+}
+
+#[test]
+fn two_quadratics_on_one_parabola_are_refused() {
+    // a parabola and a piece of it (its first quarter: (0, 0)-(2, 4)-(4, 6) of (0, 0)-(8, 16)-(16, 0), scaled):
+    // the two curves lie on one another along a stretch but are not the same quadratic, so their crossings are a
+    // stretch, not points. Long (at 100 times): the search stops at MAX_CROSS_WORK and says so; short: the
+    // crossings found along the stretch leave a boundary that does not close. Both refused by name
+    let parabola = |k: i32, c: [i32; 2], b: [i32; 2]| {
+        vec![
+            vec![
+                CurveSegment::Quad([0, 0], [8 * k, 16 * k], [16 * k, 0]),
+                CurveSegment::Line([16 * k, 0], [0, 0]),
+            ],
+            vec![
+                CurveSegment::Quad([0, 0], [c[0] * k, c[1] * k], [b[0] * k, b[1] * k]),
+                CurveSegment::Line([b[0] * k, b[1] * k], [0, 0]),
+            ],
+        ]
+    };
+    let long = CurveGlyph::new('P', parabola(100, [2, 4], [4, 6]), 0).unwrap();
+    assert_eq!(
+        union_nonzero(&long),
+        Err(UnionError::CurvesOverlap { ch: 'P' })
+    );
+    let short = CurveGlyph::new('p', parabola(1, [2, 4], [4, 6]), 0).unwrap();
+    assert_eq!(
+        union_nonzero(&short),
+        Err(UnionError::OpenBoundary { ch: 'p' })
+    );
+}
+
 /// The glyph with a copy of itself moved by (300, 200) grid steps laid over it: real curves that overlap (the
 /// font's own glyphs have no overlapping contours, so this is how the union meets real curve crossings)
 fn overlaid(g: &CurveGlyph) -> CurveGlyph {
@@ -230,6 +376,6 @@ fn the_union_is_the_same_bytes_on_every_machine() {
     }
     assert!(hashed >= 150, "{hashed} glyphs hashed");
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    const PINNED: &str = "c818207e603afb6b623e0c87647581b7912e5d6b201246927defcfa4dba7a8b3";
+    const PINNED: &str = "b251c0f766b676c3b060a3cabadc770e3049abe97d6779e5ab2eb8b10baf1485";
     assert_eq!(got, PINNED, "the union digest");
 }
