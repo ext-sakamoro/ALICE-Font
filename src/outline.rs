@@ -48,6 +48,7 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "coverage-reference")]
 pub mod coverage_ref;
+pub mod curves;
 pub mod lattice;
 mod raster;
 #[cfg(feature = "sfnt")]
