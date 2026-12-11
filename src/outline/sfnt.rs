@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use alice_sfnt::{ErrorKind, Font, OutlineSink};
 
+use super::curves::{CurveError, CurveGlyph, CurveSegment, GRID_PER_EM};
 use super::{rasterize, OutlineGlyph, RasterizeError};
 use crate::glyph::GlyphSdf;
 
@@ -35,6 +36,13 @@ pub enum SfntGlyphError {
         ch: char,
         /// what the reader found
         error: alice_sfnt::Error,
+    },
+    /// The curves were read but do not form closed contours on the grid
+    Curves {
+        /// the char
+        ch: char,
+        /// what the contour check refused
+        error: CurveError,
     },
     /// The outline was read but not rasterised
     Raster {
@@ -64,6 +72,7 @@ impl core::fmt::Display for SfntGlyphError {
                 "{c:?}: {context} is in a format this reader does not read"
             ),
             Self::Outline { ch, error } => write!(f, "{ch:?}: outline {error:?}"),
+            Self::Curves { ch, error } => write!(f, "{ch:?}: curves {error}"),
             Self::Raster { ch, error } => write!(f, "{ch:?}: raster {error:?}"),
         }
     }
@@ -154,6 +163,56 @@ impl<'a> SfntGlyphs<'a> {
         })
     }
 
+    /// The outline of `ch` as lines and quadratics on the curve grid ([`GRID_PER_EM`] steps per em), the curves
+    /// kept as the font draws them; each point is the font's point scaled to the grid and rounded to the nearest
+    /// step (exact when the font's units per em divide [`GRID_PER_EM`]: 2048, 1024, ...)
+    ///
+    /// # Errors
+    /// As [`Self::outline`]; [`SfntGlyphError::UnsupportedFormat`] for cubic outlines (`CFF` / `CFF2`), which
+    /// this path does not cut into quadratics; [`SfntGlyphError::Curves`] when the outline does not close
+    pub fn curves(&self, ch: char) -> Result<CurveGlyph, SfntGlyphError> {
+        let at = |error: alice_sfnt::Error| {
+            if error.kind == ErrorKind::Unsupported {
+                SfntGlyphError::UnsupportedFormat {
+                    ch: Some(ch),
+                    context: error.context,
+                }
+            } else {
+                SfntGlyphError::Outline { ch, error }
+            }
+        };
+        if !self.font.has_unicode_cmap() {
+            return Err(SfntGlyphError::UnsupportedFormat {
+                ch: Some(ch),
+                context: "cmap (no Unicode subtable in a format this reader reads)",
+            });
+        }
+        let gid = self
+            .font
+            .glyph_index(ch as u32)
+            .map_err(at)?
+            .ok_or(SfntGlyphError::NotInFont(ch))?;
+        let mut sink = Grid {
+            contours: Vec::new(),
+            current: Vec::new(),
+            scale: f64::from(GRID_PER_EM) / f64::from(self.font.units_per_em()),
+            start: [0; 2],
+            pen: [0; 2],
+            cubic: false,
+        };
+        self.font.outline(gid, &mut sink).map_err(at)?;
+        sink.close();
+        if sink.cubic {
+            return Err(SfntGlyphError::UnsupportedFormat {
+                ch: Some(ch),
+                context: "cubic outlines (CFF) on the curve path",
+            });
+        }
+        let advance = sink.snap(f32::from(self.font.advance(gid).map_err(at)?));
+        CurveGlyph::new(ch, sink.contours, advance)
+            .map_err(|error| SfntGlyphError::Curves { ch, error })
+    }
+
     /// The glyph field of `ch`
     ///
     /// # Errors
@@ -218,5 +277,80 @@ impl OutlineSink for Flat {
         if !self.current.is_empty() {
             self.contours.push(core::mem::take(&mut self.current));
         }
+    }
+}
+
+/// Collects the font's lines and quadratics on the curve grid (no flattening)
+struct Grid {
+    contours: Vec<Vec<CurveSegment>>,
+    current: Vec<CurveSegment>,
+    scale: f64,
+    start: [i32; 2],
+    pen: [i32; 2],
+    cubic: bool,
+}
+
+impl Grid {
+    /// A font coordinate on the grid: scaled, then the nearest step, ties away from zero
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a font coordinate (i16 range) times at most 4096 / 16 fits i32"
+    )]
+    fn snap(&self, v: f32) -> i32 {
+        let x = f64::from(v) * self.scale;
+        let i = x as i32;
+        let frac = x - f64::from(i);
+        if frac >= 0.5 {
+            i + 1
+        } else if frac <= -0.5 {
+            i - 1
+        } else {
+            i
+        }
+    }
+
+    fn close(&mut self) {
+        if self.current.is_empty() {
+            return;
+        }
+        if self.pen != self.start {
+            self.current.push(CurveSegment::Line(self.pen, self.start));
+        }
+        // drop pieces of zero length (a line from a point to itself)
+        self.current
+            .retain(|s| !matches!(*s, CurveSegment::Line(a, b) if a == b));
+        if !self.current.is_empty() {
+            self.contours.push(core::mem::take(&mut self.current));
+        }
+        self.current.clear();
+    }
+}
+
+impl OutlineSink for Grid {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.close();
+        self.start = [self.snap(x), self.snap(y)];
+        self.pen = self.start;
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = [self.snap(x), self.snap(y)];
+        self.current.push(CurveSegment::Line(self.pen, p));
+        self.pen = p;
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let c = [self.snap(x1), self.snap(y1)];
+        let p = [self.snap(x), self.snap(y)];
+        self.current.push(CurveSegment::Quad(self.pen, c, p));
+        self.pen = p;
+    }
+    fn curve_to(&mut self, _x1: f32, _y1: f32, _x2: f32, _y2: f32, x: f32, y: f32) {
+        // refused by the caller once the outline is read (see SfntGlyphs::curves); the contour is kept closed
+        self.cubic = true;
+        let p = [self.snap(x), self.snap(y)];
+        self.current.push(CurveSegment::Line(self.pen, p));
+        self.pen = p;
+    }
+    fn close(&mut self) {
+        Grid::close(self);
     }
 }

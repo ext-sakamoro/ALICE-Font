@@ -114,3 +114,77 @@ fn a_font_whose_only_char_maps_are_skipped_formats_is_unsupported_not_every_char
     let f = SfntGlyphs::parse(FONT).unwrap();
     assert!(matches!(f.glyph('Z'), Err(SfntGlyphError::NotInFont('Z'))));
 }
+
+/// The quadratic `a b c` (grid steps) at `t`, in em
+fn on_curve(a: [i32; 2], b: [i32; 2], c: [i32; 2], t: f32) -> [f32; 2] {
+    let g = alice_font::outline::curves::GRID_PER_EM as f32;
+    let u = 1.0 - t;
+    let f = |k: usize| (u * u * a[k] as f32 + 2.0 * u * t * b[k] as f32 + t * t * c[k] as f32) / g;
+    [f(0), f(1)]
+}
+
+#[test]
+fn every_page_glyph_reads_as_closed_curves_that_trace_the_flattened_outline() {
+    // oracle: the flattened outline (`outline`, its own sink: 8 equal steps per curve, f32, em) is the same set
+    // of points as the curve outline evaluated at the same 8 steps; the subset is 2048 units per em, which the
+    // grid holds exactly, so they agree to f32 rounding
+    use alice_font::outline::curves::CurveSegment;
+    let f = SfntGlyphs::parse(FONT).unwrap();
+    let mut chars = 0;
+    let mut points = 0;
+    let mut quads = 0;
+    for ch in PAGE.chars().filter(|c| !c.is_whitespace()) {
+        let curves = f.curves(ch).unwrap_or_else(|e| panic!("{ch:?}: {e}"));
+        let flat = f.outline(ch).unwrap();
+        assert_eq!(
+            curves.contours().len(),
+            flat.contours.len(),
+            "{ch:?}: contours"
+        );
+        for (cc, fc) in curves.contours().iter().zip(&flat.contours) {
+            let mut traced: Vec<[f32; 2]> = Vec::new();
+            for s in cc {
+                match *s {
+                    CurveSegment::Line(a, _) => traced.push(on_curve(a, a, a, 0.0)),
+                    CurveSegment::Quad(a, b, c) => {
+                        quads += 1;
+                        for i in 0..8 {
+                            traced.push(on_curve(a, b, c, i as f32 / 8.0));
+                        }
+                    }
+                }
+            }
+            assert_eq!(traced.len(), fc.len(), "{ch:?}: points of a contour");
+            for (p, q) in traced.iter().zip(fc) {
+                assert!(
+                    (p[0] - q[0]).abs() < 1e-5 && (p[1] - q[1]).abs() < 1e-5,
+                    "{ch:?}: {p:?} vs {q:?}"
+                );
+                points += 1;
+            }
+        }
+        assert_eq!(
+            curves.advance() as f32 / 4096.0,
+            flat.advance,
+            "{ch:?}: advance"
+        );
+        chars += 1;
+    }
+    assert!(
+        chars > 0 && quads > 0,
+        "compared {chars} chars, {quads} quadratics"
+    );
+    assert!(points > chars * 8, "compared {points} points");
+}
+
+#[test]
+fn a_cubic_font_is_refused_on_the_curve_path_by_name() {
+    let cubic = include_bytes!("../crates/alice-sfnt/tests/fonts/cubic.otf");
+    let f = SfntGlyphs::parse(cubic).unwrap();
+    assert!(matches!(
+        f.curves('O'),
+        Err(SfntGlyphError::UnsupportedFormat { ch: Some('O'), .. })
+    ));
+    // the flattened path still reads it
+    assert!(f.outline('O').is_ok());
+}
