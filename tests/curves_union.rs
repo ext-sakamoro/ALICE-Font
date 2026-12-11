@@ -87,6 +87,37 @@ fn overlapping_rectangles_become_one_contour_of_their_union() {
 }
 
 #[test]
+fn edges_drawn_twice_are_one_edge_or_none() {
+    // two squares sharing an edge (drawn opposite ways round): filled on both sides, so not boundary; one contour
+    // of area 2000 x 1000
+    let g = CurveGlyph::new(
+        'm',
+        vec![rect(0, 0, 1000, 1000), rect(1000, 0, 2000, 1000)],
+        0,
+    )
+    .unwrap();
+    let u = union_nonzero(&g).unwrap();
+    assert_eq!(u.contours().len(), 1, "{:?}", u.contours());
+    assert_eq!(area(&u), 2_000_000.0);
+    // a contour of a line and a quadratic, and the same glyph with that contour drawn twice: the union is the
+    // same contours (every stretch is shared, the same way round)
+    let lens = vec![
+        CurveSegment::Line([0, 0], [1000, 0]),
+        CurveSegment::Quad([1000, 0], [500, 1000], [0, 0]),
+    ];
+    let once = union_nonzero(&CurveGlyph::new('d', vec![lens.clone()], 0).unwrap()).unwrap();
+    let twice = union_nonzero(&CurveGlyph::new('d', vec![lens.clone(), lens], 0).unwrap()).unwrap();
+    assert_eq!(once, twice);
+    assert!(area(&once) > 300_000.0, "{}", area(&once));
+    let sq = union_nonzero(
+        &CurveGlyph::new('s', vec![rect(0, 0, 10, 10), rect(0, 0, 10, 10)], 0).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sq.contours().len(), 1);
+    assert_eq!(area(&sq), 100.0);
+}
+
+#[test]
 fn a_hole_stays_a_hole_and_separate_contours_stay_apart() {
     let mut inner = rect(250, 250, 750, 750);
     inner.reverse();

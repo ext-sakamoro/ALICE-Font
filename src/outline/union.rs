@@ -8,11 +8,13 @@
 //! 2. every pair of pieces is intersected (both monotone, so their boxes are their ends' boxes: the pair is cut
 //!    in halves until both halves are shorter than [`CROSS_TOLERANCE_GRID`], and the crossing is the middle of
 //!    the last pair of halves); each piece is cut at its crossings, the crossing point rounded to the grid once
-//!    and shared by both pieces;
+//!    and shared by both pieces; two pieces that lie on one another along a stretch (two lines on one line, or the
+//!    same quadratic twice) are cut exactly instead, each line at the other's ends inside it;
 //! 3. a cut piece is on the boundary of the filled region when the winding number (of the monotone pieces,
 //!    before any cut) is zero on exactly one side of the exact sub-curve it came from, [`SIDE_OFFSET_GRID`] off
 //!    its middle; a boundary piece is
 //!    turned so the filled side is on its left (the contour runs counter-clockwise around filled areas);
+//!    a stretch kept twice the same way round is kept once;
 //! 4. the boundary pieces are joined end to start into closed contours.
 //!
 //! What it may change, and what it refuses by name ([`UnionError`]): rounding a crossing to the grid moves it by
@@ -251,6 +253,65 @@ fn crossings(p: &Piece, q: &Piece, out: &mut Vec<(f64, f64)>) {
     }
 }
 
+/// Two pieces that lie on one another along a stretch (rather than crossing at points): two lines on one line, or
+/// two quadratics with the same three points (either way round). For such a pair the subdivision of
+/// [`crossings`] would report every point of the shared stretch; instead the cuts are exact: each line is cut at
+/// the other's ends that lie strictly inside it (`t` along it, the end itself as the grid point), and a shared
+/// quadratic is not cut at all. `None` when the pair is not of this kind
+fn coincident(p: &CurveSegment, q: &CurveSegment) -> Option<[Vec<(f64, [i32; 2])>; 2]> {
+    match (*p, *q) {
+        (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) => {
+            let cr = |o: [i32; 2], u: [i32; 2], v: [i32; 2]| {
+                i64::from(u[0] - o[0]) * i64::from(v[1] - o[1])
+                    - i64::from(u[1] - o[1]) * i64::from(v[0] - o[0])
+            };
+            if cr(a, b, c) != 0 || cr(a, b, d) != 0 {
+                return None;
+            }
+            // the ends of one strictly inside the other, as t along it (exact on the integer grid: the line's
+            // longer axis)
+            let inside = |a: [i32; 2], b: [i32; 2], pts: [[i32; 2]; 2]| {
+                let ax = usize::from((b[0] - a[0]).abs() < (b[1] - a[1]).abs());
+                let len = f64::from(b[ax] - a[ax]);
+                let mut out = Vec::new();
+                if len == 0.0 {
+                    return out;
+                }
+                for p in pts {
+                    let t = f64::from(p[ax] - a[ax]) / len;
+                    if t > 0.0 && t < 1.0 {
+                        out.push((t, p));
+                    }
+                }
+                out
+            };
+            Some([inside(a, b, [c, d]), inside(c, d, [a, b])])
+        }
+        (CurveSegment::Quad(a, c, b), CurveSegment::Quad(d, e, f))
+            if c == e && ((a, b) == (d, f) || (a, b) == (f, d)) =>
+        {
+            Some([Vec::new(), Vec::new()])
+        }
+        _ => None,
+    }
+}
+
+/// Whether two boundary pieces lie on one another along a stretch of positive length
+fn share_a_stretch(p: &CurveSegment, q: &CurveSegment) -> bool {
+    match (*p, *q) {
+        (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) => {
+            if coincident(p, q).is_none() {
+                return false;
+            }
+            let ax = usize::from((b[0] - a[0]).abs() < (b[1] - a[1]).abs());
+            let (lo, hi) = (a[ax].min(b[ax]), a[ax].max(b[ax]));
+            let (lo2, hi2) = (c[ax].min(d[ax]), c[ax].max(d[ax]));
+            lo.max(lo2) < hi.min(hi2)
+        }
+        _ => coincident(p, q).is_some(),
+    }
+}
+
 /// The nearest grid point, ties away from zero
 #[allow(
     clippy::cast_possible_truncation,
@@ -290,6 +351,11 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
     for i in 0..pieces.len() {
         for j in i + 1..pieces.len() {
             if !overlaps(pieces[i].bbox(), pieces[j].bbox()) {
+                continue;
+            }
+            if let Some([ci, cj]) = coincident(&segs[i], &segs[j]) {
+                cuts[i].extend(ci);
+                cuts[j].extend(cj);
                 continue;
             }
             let mut found = Vec::new();
@@ -360,11 +426,26 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
             _ => {}
         }
     }
+    // a stretch drawn twice the same way round (two contours sharing an edge, both filled on the same side) is one
+    // boundary piece
+    let mut once: Vec<CurveSegment> = Vec::with_capacity(boundary.len());
+    for s in boundary {
+        if !once.contains(&s) {
+            once.push(s);
+        }
+    }
+    let boundary = once;
     // the rounding check: no two boundary pieces may cross away from their shared ends
     let bp: Vec<Piece> = boundary.iter().map(Piece::of).collect();
     for i in 0..bp.len() {
         for j in i + 1..bp.len() {
             if !overlaps(bp[i].bbox(), bp[j].bbox()) {
+                continue;
+            }
+            if coincident(&boundary[i], &boundary[j]).is_some() {
+                if share_a_stretch(&boundary[i], &boundary[j]) {
+                    return Err(UnionError::RoundingCrossed { ch });
+                }
                 continue;
             }
             let mut found = Vec::new();
