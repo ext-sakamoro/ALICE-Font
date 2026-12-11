@@ -227,38 +227,99 @@ fn a_crossing_found_by_halving_is_a_vertex_of_both_curves() {
 }
 
 #[test]
-fn quadratics_the_rounding_would_make_cross_are_refused() {
-    // two small random contours (from a search over random quadratic glyphs) whose rounded curves would cross away
-    // from a shared end: the union is refused by name, not mended
-    let g = CurveGlyph::new(
-        'r',
+fn quadratics_the_rounding_made_cross_are_split_until_they_do_not() {
+    // two small random glyphs (from a search over random quadratic glyphs) whose rounded curves cross away from a
+    // shared end: the crossing links are split at the middle of their exact sub-curves and the split points join
+    // the hot pixels, until no two links cross; the union closes with every vertex balanced (without the splitting
+    // both are refused)
+    let q = CurveSegment::Quad;
+    let l = CurveSegment::Line;
+    for contours in [
         vec![
             vec![
-                CurveSegment::Quad([36, 12], [5, 106], [87, 98]),
-                CurveSegment::Line([87, 98], [40, 10]),
-                CurveSegment::Quad([40, 10], [89, 92], [36, 12]),
+                q([7, 69], [13, 70], [80, 41]),
+                l([80, 41], [68, 25]),
+                q([68, 25], [44, 41], [7, 69]),
             ],
             vec![
-                CurveSegment::Quad([83, 27], [8, 92], [82, 32]),
-                CurveSegment::Line([82, 32], [102, 12]),
-                CurveSegment::Quad([102, 12], [1, 72], [83, 27]),
+                q([95, 73], [76, 61], [72, 39]),
+                l([72, 39], [73, 49]),
+                q([73, 49], [62, 2], [95, 73]),
+            ],
+        ],
+        vec![
+            vec![
+                q([161, 42], [144, 110], [3, 18]),
+                l([3, 18], [126, 170]),
+                q([126, 170], [117, 166], [161, 42]),
+            ],
+            vec![
+                q([89, 148], [173, 9], [9, 80]),
+                l([9, 80], [106, 34]),
+                q([106, 34], [13, 1], [89, 148]),
+            ],
+        ],
+    ] {
+        let u = union_nonzero(&CurveGlyph::new('r', contours, 0).unwrap())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s: Vec<&CurveSegment> = u.contours().iter().flatten().collect();
+        for p in s.iter().map(|x| x.start()) {
+            assert_eq!(
+                s.iter().filter(|x| x.start() == p).count(),
+                s.iter().filter(|x| x.end() == p).count(),
+                "{p:?}"
+            );
+        }
+    }
+    // a glyph a few grid steps across, whose curves no split within the bound keeps apart: refused by name
+    let tiny = CurveGlyph::new(
+        't',
+        vec![
+            vec![
+                q([4, 0], [2, 2], [1, 1]),
+                l([1, 1], [5, 0]),
+                q([5, 0], [0, 4], [4, 0]),
+            ],
+            vec![
+                q([3, 2], [4, 6], [3, 1]),
+                l([3, 1], [0, 5]),
+                q([0, 5], [1, 3], [3, 2]),
             ],
         ],
         0,
     )
     .unwrap();
     assert_eq!(
-        union_nonzero(&g),
-        Err(UnionError::RoundingCrossed { ch: 'r' })
+        union_nonzero(&tiny),
+        Err(UnionError::RoundingCrossed { ch: 't' })
     );
+}
+
+#[test]
+fn a_glyph_beyond_the_piece_bound_is_refused_before_any_work() {
+    // 1025 squares are 4100 pieces, past MAX_UNION_PIECES (4096): refused by name, so a glyph from an untrusted
+    // font cannot make the all-pairs search take unbounded time; 1024 squares are within it
+    let squares = |n: i32| {
+        (0..n)
+            .map(|i| rect(i * 20, 0, i * 20 + 10, 10))
+            .collect::<Vec<_>>()
+    };
+    let over = CurveGlyph::new('n', squares(1025), 0).unwrap();
+    assert_eq!(
+        union_nonzero(&over),
+        Err(UnionError::TooComplex { ch: 'n' })
+    );
+    let within = CurveGlyph::new('n', squares(1024), 0).unwrap();
+    assert_eq!(union_nonzero(&within).map(|u| u.contours().len()), Ok(1024));
 }
 
 #[test]
 fn two_quadratics_on_one_parabola_are_refused() {
     // a parabola and a piece of it (its first quarter: (0, 0)-(2, 4)-(4, 6) of (0, 0)-(8, 16)-(16, 0), scaled):
     // the two curves lie on one another along a stretch but are not the same quadratic, so their crossings are a
-    // stretch, not points. Long (at 100 times): the search stops at MAX_CROSS_WORK and says so; short: the
-    // crossings found along the stretch leave a boundary that does not close. Both refused by name
+    // stretch, not points. Long (at 100 times): the search stops at MAX_CROSS_WORK and says so; short: the halving
+    // ends and cuts the stretch at every grid step, and the boundary does not close (a count of crossings would not
+    // tell this from two nearly touching curves). Both refused by name
     let parabola = |k: i32, c: [i32; 2], b: [i32; 2]| {
         vec![
             vec![
@@ -376,6 +437,6 @@ fn the_union_is_the_same_bytes_on_every_machine() {
     }
     assert!(hashed >= 150, "{hashed} glyphs hashed");
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    const PINNED: &str = "b251c0f766b676c3b060a3cabadc770e3049abe97d6779e5ab2eb8b10baf1485";
+    const PINNED: &str = "59b084bbb8aaa3fb9c12a1ff13768dc5ed940c8d3f4c8dfac59675a553dc93c4";
     assert_eq!(got, PINNED, "the union digest");
 }

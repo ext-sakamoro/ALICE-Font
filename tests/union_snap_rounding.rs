@@ -153,7 +153,9 @@ fn random_line_glyphs_meet_only_at_shared_ends_and_close() {
                 refused_open += 1;
                 continue;
             }
-            Err(UnionError::CurvesOverlap { .. }) => unreachable!("line glyphs are cut exactly"),
+            Err(e @ (UnionError::CurvesOverlap { .. } | UnionError::TooComplex { .. })) => {
+                unreachable!("line glyphs are cut exactly: {e}")
+            }
         };
         ok += 1;
         let s = segs_of(&u);

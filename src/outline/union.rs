@@ -8,7 +8,8 @@
 //! 2. every pair of pieces is intersected: two lines exactly (the meeting point is a ratio of integer cross
 //!    products), any pair with a quadratic by halving (both monotone, so their boxes are their ends' boxes: the pair
 //!    is cut in halves until both halves are shorter than [`CROSS_TOLERANCE_GRID`], and the crossing is the middle
-//!    of the last pair of halves; a quadratic whose control point is on the line of its ends is that line); two
+//!    of the last pair of halves; a quadratic whose control point is on the line of its ends, by the exact integer
+//!    cross product, is that line); two
 //!    pieces that lie on one another along a stretch (two lines on one line, or the same quadratic twice) are cut
 //!    exactly instead, each line at the other's ends inside it;
 //! 3. snap rounding (Hobby 1999; Guibas and Marimont 1998): the pixel of grid point `i` is `[i - 1/2, i + 1/2)` on
@@ -25,17 +26,24 @@
 //!    held by the pixels up to it), and is turned so the filled side is on its left (the contour runs
 //!    counter-clockwise around filled areas);
 //! 5. a stretch kept twice the same way round before rounding is kept once; links that rounding laid on one grid
-//!    piece add up by direction (0 none, one way round one, two or more refused);
+//!    piece add up by direction (0 none, one way round one); a quadratic link whose exact middle rounds onto one of
+//!    its ends is drawn as its chord. Where two rounded links cross away from a shared end (or add up to two or more),
+//!    each quadratic one is split at the middle of its exact sub-curve, that point's pixel joins the hot pixels, and
+//!    the rounding runs again, at most [`MAX_SPLIT_ROUNDS`] times (the remedy for curves that Eigenwillig, Kettner and
+//!    Wolpert 2007 describe: subdivide until the rounded pieces stay apart);
 //! 6. the boundary pieces are joined end to start into closed contours.
 //!
 //! What it may change, and what it refuses by name ([`UnionError`]): every point moves at most half a step in x and
 //! in y (to the centre of its pixel), so the region moves by at most half a diagonal step along every piece. The
 //! no-crossing argument holds for lines; a quadratic link takes its control point from the exact sub-curve, rounded
 //! and kept inside the box of its ends, and may still bend across a neighbour: after rounding, any two boundary
-//! pieces that meet away from an end both have (lines in exact integers, quadratics by halving) are refused
-//! ([`UnionError::RoundingCrossed`]) rather than mended. A boundary that does not close is refused
+//! pieces that meet away from an end both have (lines in exact integers, quadratics by halving) are split as in step
+//! 5, and what the splitting does not part is refused ([`UnionError::RoundingCrossed`]) rather than mended. A glyph
+//! with more than [`MAX_UNION_PIECES`] pieces, or whose crossing searches use up [`MAX_UNION_WORK`], is refused
+//! ([`UnionError::TooComplex`]): the time a glyph from an untrusted font can take is bounded. A boundary that does not close is refused
 //! ([`UnionError::OpenBoundary`]), and so are two curves lying on one another along a stretch that is not one of the
-//! exact cases ([`UnionError::CurvesOverlap`], the halving stops at [`MAX_CROSS_WORK`]).
+//! exact cases ([`UnionError::CurvesOverlap`] when the halving stops at [`MAX_CROSS_WORK`]; a short shared stretch
+//! leaves a boundary that does not close, [`UnionError::OpenBoundary`]).
 //!
 //! Arithmetic: coordinates are within [`super::curves::MAX_GRID_COORD`] = 2^15, so differences are below 2^17 (in
 //! the doubled coordinates of the pixel test too) and lines meet in `i64` cross products below 2^35; the meeting
@@ -63,6 +71,27 @@ pub const MAX_CROSS_DEPTH: u32 = 64;
 /// a few hundred; two curves lying on one another along a stretch would visit every halving along it)
 pub const MAX_CROSS_WORK: u32 = 1 << 16;
 
+/// The most times the rounding is redone after splitting quadratic links that the rounding made cross (each round
+/// halves the offending links' exact sub-curves and adds the split points as hot pixels)
+pub const MAX_SPLIT_ROUNDS: u32 = 12;
+
+/// The most monotone pieces a glyph may have for the union (the shipped CJK fonts' most is in the hundreds): the
+/// pairs are visited all against all
+pub const MAX_UNION_PIECES: usize = 4096;
+
+/// The most pairs of halves the crossing searches of one glyph visit in all (a bound on the time a glyph from an
+/// untrusted font can take: the shipped fonts' glyphs use a small fraction of it)
+pub const MAX_UNION_WORK: u64 = 1 << 24;
+
+/// Why a crossing search stopped
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// one pair visited [`MAX_CROSS_WORK`] pairs of halves
+    Overlap,
+    /// the glyph's [`MAX_UNION_WORK`] ran out
+    Budget,
+}
+
 /// How far off the middle of a cut piece's exact sub-curve the side test looks, grid steps
 pub const SIDE_OFFSET_GRID: f64 = 1.0 / 1024.0;
 
@@ -76,6 +105,12 @@ pub enum UnionError {
     },
     /// Rounding the crossings to the grid made two boundary pieces cross
     RoundingCrossed {
+        /// the character
+        ch: char,
+    },
+    /// The glyph has more than [`MAX_UNION_PIECES`] monotone pieces, or its crossing searches used up
+    /// [`MAX_UNION_WORK`]: refused rather than taking unbounded time
+    TooComplex {
         /// the character
         ch: char,
     },
@@ -96,6 +131,10 @@ impl core::fmt::Display for UnionError {
             Self::RoundingCrossed { ch } => write!(
                 f,
                 "{ch:?}: rounding the crossings to the grid made two boundary curves cross"
+            ),
+            Self::TooComplex { ch } => write!(
+                f,
+                "{ch:?}: too many pieces or crossings to remove the overlaps within the work bound"
             ),
             Self::CurvesOverlap { ch } => write!(
                 f,
@@ -255,21 +294,39 @@ fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
 /// The parameters where two monotone pieces cross (not at an end both share)
 ///
 /// `Err` when the halving visits more than [`MAX_CROSS_WORK`] pairs of halves: two curves lying on one another
-/// along a stretch (which only the exact cases of [`coincident`] handle) would otherwise be halved everywhere along it
-fn crossings(p: &Piece, q: &Piece, out: &mut Vec<(f64, f64)>) -> Result<(), ()> {
+/// along a long stretch (which only the exact cases of [`coincident`] handle); along a short one the halving ends,
+/// cutting the stretch at every grid step, and the boundary does not close ([`UnionError::OpenBoundary`]). A count
+/// of crossings cannot tell the two apart: nearly touching curves give a cluster per grid step too
+///
+/// Every pair of halves also draws on the glyph's whole `budget` ([`MAX_UNION_WORK`]); `Err(Stop::Budget)` when it
+/// runs out
+fn crossings(
+    p: &Piece,
+    q: &Piece,
+    out: &mut Vec<(f64, f64)>,
+    budget: &mut u64,
+) -> Result<(), Stop> {
+    struct Work<'a> {
+        pair: u32,
+        budget: &'a mut u64,
+    }
     fn go(
         p: &Piece,
         q: &Piece,
         pt: [f64; 2],
         qt: [f64; 2],
         depth: u32,
-        work: &mut u32,
+        work: &mut Work<'_>,
         out: &mut Vec<(f64, f64)>,
-    ) -> Result<(), ()> {
-        *work += 1;
-        if *work > MAX_CROSS_WORK {
-            return Err(());
+    ) -> Result<(), Stop> {
+        work.pair += 1;
+        if work.pair > MAX_CROSS_WORK {
+            return Err(Stop::Overlap);
         }
+        if *work.budget == 0 {
+            return Err(Stop::Budget);
+        }
+        *work.budget -= 1;
         let (sp, sq) = (p.sub(pt[0], pt[1]), q.sub(qt[0], qt[1]));
         if !overlaps(sp.bbox(), sq.bbox()) {
             return Ok(());
@@ -296,7 +353,8 @@ fn crossings(p: &Piece, q: &Piece, out: &mut Vec<(f64, f64)>) -> Result<(), ()> 
         Ok(())
     }
     let mut found = Vec::new();
-    go(p, q, [0.0, 1.0], [0.0, 1.0], 0, &mut 0, &mut found)?;
+    let mut work = Work { pair: 0, budget };
+    go(p, q, [0.0, 1.0], [0.0, 1.0], 0, &mut work, &mut found)?;
     // one crossing shows up as several neighbouring leaf pairs: keep one per point (within a grid step), so both
     // pieces are cut at the same crossings
     for (tp, tq) in found {
@@ -491,8 +549,8 @@ fn lines_meet(a: [i32; 2], b: [i32; 2], c: [i32; 2], d: [i32; 2]) -> Option<Opti
 
 /// Pieces that the rounding laid on one grid piece (distinct stretches before rounding) add up by direction: a
 /// net of 0 bounds nothing (a gap the rounding closed), a net of one way round is one boundary piece, a net of two
-/// or more is a region counted twice (`None`). Three pieces around a thin gap (out, in, out) net one
-fn net_by_direction(pieces: &[CurveSegment]) -> Option<Vec<CurveSegment>> {
+/// or more is a region counted twice (`Err` with that piece). Three pieces around a thin gap (out, in, out) net one
+fn net_by_direction(pieces: &[CurveSegment]) -> Result<Vec<CurveSegment>, CurveSegment> {
     let mut out: Vec<CurveSegment> = Vec::with_capacity(pieces.len());
     let mut done = alloc::vec![false; pieces.len()];
     for i in 0..pieces.len() {
@@ -515,10 +573,10 @@ fn net_by_direction(pieces: &[CurveSegment]) -> Option<Vec<CurveSegment>> {
             0 => {}
             1 => out.push(s),
             -1 => out.push(back),
-            _ => return None,
+            _ => return Err(s),
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 /// The same piece run the other way
@@ -758,6 +816,134 @@ fn clamp_control(c: [i32; 2], a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
     [k(c[0], a[0], b[0]), k(c[1], a[1], b[1])]
 }
 
+/// A rounded link of a piece's chain, turned so its filled side is on the left: the link, the piece it came from,
+/// and the parameters of the exact sub-curve it stands for
+type Link = (CurveSegment, usize, f64, f64);
+
+/// Each piece as the chain through the centres of the hot pixels it meets, in the order it enters them (snap
+/// rounding), keeping the links that bound the filled region: a link takes the side of the stretch it stands for,
+/// the stretch after the last crossing held by the pixels up to it (by the pixel, not by comparing parameters, so a
+/// crossing on a pixel's corner point goes with the pixel that holds that point). `None` when a chain does not run
+/// from its piece's start to its end
+fn snap_links(
+    segs: &[CurveSegment],
+    pieces: &[Piece],
+    stretches: &[(Cuts, Vec<i32>)],
+    hot: &[[i32; 2]],
+    forced: &[Cuts],
+) -> Option<Vec<Link>> {
+    let mut links = Vec::new();
+    for (k, s) in segs.iter().enumerate() {
+        let (inner, sides) = &stretches[k];
+        let chain = pixels_met(s, &pieces[k], hot, &forced[k]);
+        if chain.is_empty() {
+            return None;
+        }
+        let held: Vec<usize> = inner
+            .iter()
+            .map(|&(t, h)| {
+                chain
+                    .iter()
+                    .position(|x| x.at == h)
+                    .or_else(|| chain.iter().position(|x| x.exit >= t))
+                    .unwrap_or(chain.len())
+            })
+            .collect();
+        for (m, w) in chain.windows(2).enumerate() {
+            let (h0, h1) = (&w[0], &w[1]);
+            let side = sides[held
+                .iter()
+                .filter(|&&x| x <= m)
+                .count()
+                .min(sides.len() - 1)];
+            if side == 0 {
+                continue;
+            }
+            let piece = match *s {
+                CurveSegment::Line(..) => CurveSegment::Line(h0.at, h1.at),
+                // a quadratic link whose exact middle rounds onto one of its ends bends less than a step off its
+                // chord: it is drawn as that chord (a link this short cannot be split by another hot pixel)
+                CurveSegment::Quad(..)
+                    if [h0.at, h1.at].contains(&snap(pieces[k].at((h0.mid + h1.mid) / 2.0))) =>
+                {
+                    CurveSegment::Line(h0.at, h1.at)
+                }
+                CurveSegment::Quad(..) => {
+                    let sub = pieces[k].sub(h0.mid, h1.mid);
+                    CurveSegment::Quad(h0.at, clamp_control(snap(sub.c), h0.at, h1.at), h1.at)
+                }
+            };
+            links.push((
+                if side > 0 { piece } else { reversed(piece) },
+                k,
+                h0.mid,
+                h1.mid,
+            ));
+        }
+    }
+    Some(links)
+}
+
+/// The boundary pieces from the links: a stretch drawn twice the same way round (two contours sharing an edge, both
+/// filled on the same side: two pieces that lie on one another before rounding) is one piece; links that only round
+/// onto the same grid piece add up by direction ([`net_by_direction`]), so every grid point keeps as many pieces
+/// going out as coming in. `Err` with a piece whose links add up to two or more
+fn merge_links(segs: &[CurveSegment], links: &[Link]) -> Result<Vec<CurveSegment>, CurveSegment> {
+    let mut once: Vec<(CurveSegment, usize)> = Vec::with_capacity(links.len());
+    for &(s, k, _, _) in links {
+        if !once
+            .iter()
+            .any(|&(o, m)| o == s && coincident(&segs[m], &segs[k]).is_some())
+        {
+            once.push((s, k));
+        }
+    }
+    let once: Vec<CurveSegment> = once.into_iter().map(|(s, _)| s).collect();
+    net_by_direction(&once)
+}
+
+/// The rounding check: the first two boundary pieces that meet away from an end both have (lines exactly in
+/// integers, a pair with a quadratic by halving; a vertex that moved in the rounding can land on or across a
+/// neighbour, which then meets it next to one piece's end only), or two that share a stretch. `Err` when the
+/// halving finds the two lying on one another
+fn first_bad_pair(
+    boundary: &[CurveSegment],
+    budget: &mut u64,
+) -> Result<Option<(CurveSegment, CurveSegment)>, Stop> {
+    let bp: Vec<Piece> = boundary.iter().map(Piece::of).collect();
+    for i in 0..bp.len() {
+        for j in i + 1..bp.len() {
+            if !overlaps(bp[i].bbox(), bp[j].bbox()) {
+                continue;
+            }
+            let (si, sj) = (boundary[i], boundary[j]);
+            if coincident(&si, &sj).is_some() {
+                if share_a_stretch(&si, &sj) {
+                    return Ok(Some((si, sj)));
+                }
+                continue;
+            }
+            let shared = |p: [i32; 2]| {
+                (p == si.start() || p == si.end()) && (p == sj.start() || p == sj.end())
+            };
+            if let (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) = (si, sj) {
+                if let Some(meet) = lines_meet(a, b, c, d) {
+                    if meet.is_none_or(|p| !shared(p)) {
+                        return Ok(Some((si, sj)));
+                    }
+                }
+                continue;
+            }
+            let mut found = Vec::new();
+            crossings(&bp[i], &bp[j], &mut found, budget)?;
+            if found.into_iter().any(|(ti, _)| !shared(snap(bp[i].at(ti)))) {
+                return Ok(Some((si, sj)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The glyph's filled region (non-zero) as contours that do not overlap, filled on their left
 ///
 /// # Errors
@@ -781,7 +967,15 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
             s => s,
         })
         .collect();
+    if segs.len() > MAX_UNION_PIECES {
+        return Err(UnionError::TooComplex { ch });
+    }
     let pieces: Vec<Piece> = segs.iter().map(Piece::of).collect();
+    let mut budget = MAX_UNION_WORK;
+    let stop = |s: Stop| match s {
+        Stop::Overlap => UnionError::CurvesOverlap { ch },
+        Stop::Budget => UnionError::TooComplex { ch },
+    };
     // 2. the crossings: the parameters each piece is cut at for the side test (exact for two lines, by halving
     // otherwise), and the hot pixels (every end, and every crossing rounded once by the point alone)
     let mut cuts: Vec<Cuts> = alloc::vec![Vec::new(); pieces.len()];
@@ -808,8 +1002,7 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
                 continue;
             }
             let mut found = Vec::new();
-            crossings(&pieces[i], &pieces[j], &mut found)
-                .map_err(|()| UnionError::CurvesOverlap { ch })?;
+            crossings(&pieces[i], &pieces[j], &mut found, &mut budget).map_err(stop)?;
             for (ti, tj) in found {
                 let h = snap(pieces[i].at(ti));
                 cuts[i].push((ti, h));
@@ -841,12 +1034,10 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
         let right = winding(&pieces, [m[0] - n[0], m[1] - n[1]]) != 0;
         i32::from(left) - i32::from(right)
     };
-    // 4. each piece becomes the chain through the centres of the hot pixels it meets, in the order it enters them
-    // (snap rounding); a link between two hot pixels takes the side of the stretch between them, which holds no
-    // crossing (every crossing lies in its own hot pixel)
-    let mut boundary: Vec<(CurveSegment, usize)> = Vec::new();
-    for (k, s) in segs.iter().enumerate() {
-        let mut inner = core::mem::take(&mut cuts[k]);
+    // the stretches of each piece between its crossings, with their sides (fixed: they read the exact curves)
+    let mut stretches: Vec<(Cuts, Vec<i32>)> = Vec::with_capacity(segs.len());
+    for (k, c) in cuts.iter_mut().enumerate() {
+        let mut inner = core::mem::take(c);
         inner.retain(|c| c.0 > 0.0 && c.0 < 1.0);
         inner.sort_by(|x, y| x.0.total_cmp(&y.0));
         inner.dedup_by(|x, y| x.0 == y.0);
@@ -854,95 +1045,48 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
             .chain(inner.iter().map(|c| c.0))
             .chain(core::iter::once(1.0))
             .collect();
-        let sides: Vec<i32> = bounds.windows(2).map(|w| side_of(k, w[0], w[1])).collect();
-        let chain = pixels_met(s, &pieces[k], &hot, &forced[k]);
-        if chain.is_empty() {
-            return Err(UnionError::OpenBoundary { ch });
-        }
-        // each crossing sits in a hot pixel of the chain: the link after pixel m takes the side of the stretch after
-        // the last crossing held by pixels up to m (by the pixel, not by comparing parameters, so a crossing on a
-        // pixel's corner point goes with the pixel that holds that point)
-        let held: Vec<usize> = inner
-            .iter()
-            .map(|&(t, h)| {
-                chain
-                    .iter()
-                    .position(|x| x.at == h)
-                    .or_else(|| chain.iter().position(|x| x.exit >= t))
-                    .unwrap_or(chain.len())
-            })
-            .collect();
-        for (m, w) in chain.windows(2).enumerate() {
-            let (h0, h1) = (&w[0], &w[1]);
-            let side = sides[held
-                .iter()
-                .filter(|&&x| x <= m)
-                .count()
-                .min(sides.len() - 1)];
-            if side == 0 {
-                continue;
-            }
-            let piece = match *s {
-                CurveSegment::Line(..) => CurveSegment::Line(h0.at, h1.at),
-                CurveSegment::Quad(..) => {
-                    let sub = pieces[k].sub(h0.mid, h1.mid);
-                    CurveSegment::Quad(h0.at, clamp_control(snap(sub.c), h0.at, h1.at), h1.at)
-                }
-            };
-            boundary.push((if side > 0 { piece } else { reversed(piece) }, k));
-        }
+        let sides = bounds.windows(2).map(|w| side_of(k, w[0], w[1])).collect();
+        stretches.push((inner, sides));
     }
-    // a stretch drawn twice the same way round (two contours sharing an edge, both filled on the same side: two
-    // pieces that lie on one another before rounding) is one boundary piece; two pieces that only round onto the same
-    // grid piece both stay, so every grid point keeps as many pieces going out as coming in
-    let mut once: Vec<(CurveSegment, usize)> = Vec::with_capacity(boundary.len());
-    for (s, k) in boundary {
-        if !once
-            .iter()
-            .any(|&(o, m)| o == s && coincident(&segs[m], &segs[k]).is_some())
-        {
-            once.push((s, k));
-        }
-    }
-    let once: Vec<CurveSegment> = once.into_iter().map(|(s, _)| s).collect();
-    let boundary = net_by_direction(&once).ok_or(UnionError::RoundingCrossed { ch })?;
-    // the rounding check: no two boundary pieces may cross away from their shared ends
-    let bp: Vec<Piece> = boundary.iter().map(Piece::of).collect();
-    for i in 0..bp.len() {
-        for j in i + 1..bp.len() {
-            if !overlaps(bp[i].bbox(), bp[j].bbox()) {
-                continue;
-            }
-            if coincident(&boundary[i], &boundary[j]).is_some() {
-                if share_a_stretch(&boundary[i], &boundary[j]) {
-                    return Err(UnionError::RoundingCrossed { ch });
-                }
-                continue;
-            }
-            // the only meeting allowed is at an end both pieces have: a vertex that moved in the rounding can land
-            // on (or across) a neighbour, which then meets it next to one piece's end only
-            let (si, sj) = (&boundary[i], &boundary[j]);
-            let shared = |p: [i32; 2]| {
-                (p == si.start() || p == si.end()) && (p == sj.start() || p == sj.end())
-            };
-            if let (CurveSegment::Line(a, b), CurveSegment::Line(c, d)) = (*si, *sj) {
-                if let Some(meet) = lines_meet(a, b, c, d) {
-                    if meet.is_none_or(|p| !shared(p)) {
-                        return Err(UnionError::RoundingCrossed { ch });
+    // 5. snap round, check, and where two rounded quadratic links cross, split each at the middle of its exact
+    // sub-curve and add that point's pixel as a hot pixel on it, then round again (at most MAX_SPLIT_ROUNDS times)
+    let mut rounds = 0;
+    let boundary = loop {
+        let links = snap_links(&segs, &pieces, &stretches, &hot, &forced)
+            .ok_or(UnionError::OpenBoundary { ch })?;
+        let (p, q) = match merge_links(&segs, &links) {
+            Err(twice) => (twice, twice),
+            Ok(boundary) => match first_bad_pair(&boundary, &mut budget).map_err(stop)? {
+                None => break boundary,
+                Some(pair) => pair,
+            },
+        };
+        let mut added = false;
+        if rounds < MAX_SPLIT_ROUNDS {
+            for bad in [p, q] {
+                for &(link, k, t0, t1) in &links {
+                    if (link == bad || reversed(link) == bad)
+                        && matches!(segs[k], CurveSegment::Quad(..))
+                    {
+                        let t = (t0 + t1) / 2.0;
+                        let h = snap(pieces[k].at(t));
+                        if h != link.start() && h != link.end() && !forced[k].contains(&(t, h)) {
+                            forced[k].push((t, h));
+                            hot.push(h);
+                            added = true;
+                        }
                     }
                 }
-                continue;
-            }
-            let mut found = Vec::new();
-            crossings(&bp[i], &bp[j], &mut found).map_err(|()| UnionError::CurvesOverlap { ch })?;
-            for (ti, _) in found {
-                if !shared(snap(bp[i].at(ti))) {
-                    return Err(UnionError::RoundingCrossed { ch });
-                }
             }
         }
-    }
-    // 4. join end to start (the piece whose start is the current end; the first such in order)
+        if !added {
+            return Err(UnionError::RoundingCrossed { ch });
+        }
+        hot.sort_unstable();
+        hot.dedup();
+        rounds += 1;
+    };
+    // 6. join end to start (the piece whose start is the current end; the first such in order)
     let mut used = alloc::vec![false; boundary.len()];
     let mut contours: Vec<Vec<CurveSegment>> = Vec::new();
     for first in 0..boundary.len() {
@@ -978,16 +1122,13 @@ mod tests {
         // out, in, out around a thin gap: one piece stays, the way of the two
         assert_eq!(
             net_by_direction(&[Line(a, b), Line(b, a), Line(a, b)]),
-            Some(alloc::vec![Line(a, b)])
+            Ok(alloc::vec![Line(a, b)])
         );
-        assert_eq!(
-            net_by_direction(&[Line(b, a), Line(a, b)]),
-            Some(Vec::new())
-        );
-        assert_eq!(net_by_direction(&[Line(a, b), Line(a, b)]), None);
+        assert_eq!(net_by_direction(&[Line(b, a), Line(a, b)]), Ok(Vec::new()));
+        assert_eq!(net_by_direction(&[Line(a, b), Line(a, b)]), Err(Line(a, b)));
         assert_eq!(
             net_by_direction(&[Line(a, b), Line(b, [0, 7])]),
-            Some(alloc::vec![Line(a, b), Line(b, [0, 7])])
+            Ok(alloc::vec![Line(a, b), Line(b, [0, 7])])
         );
     }
 

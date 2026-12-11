@@ -76,6 +76,7 @@ jobs:
           - fuzz_glyph_render
           - fuzz_dsl_lookup
           - fuzz_sfnt_font
+          - fuzz_sfnt_union
     steps:
       - uses: actions/checkout@v5
 
@@ -111,17 +112,34 @@ jobs:
       # seeds/<target>/ があれば corpus に足す (書き込みは corpus/<target>/ だけ)
       - name: Run fuzz target (time-boxed)
         id: run
-        continue-on-error: ${{ matrix.target != 'fuzz_sfnt_font' }}
+        continue-on-error: ${{ matrix.target != 'fuzz_sfnt_font' && matrix.target != 'fuzz_sfnt_union' }}
         run: |
           cd fuzz
           corpus="corpus/${{ matrix.target }}"
           mkdir -p "$corpus"
           set -- "$corpus"
-          if [ -d "seeds/${{ matrix.target }}" ]; then
-            set -- "$@" "seeds/${{ matrix.target }}"
+          seeds="seeds/${{ matrix.target }}"
+          # fuzz_sfnt_union reads the same layout (code point, then a font)
+          if [ "${{ matrix.target }}" = fuzz_sfnt_union ]; then
+            seeds="seeds/fuzz_sfnt_font"
           fi
+          if [ -d "$seeds" ]; then
+            set -- "$@" "$seeds"
+          fi
+          # a single input over 10 s or 2048 MB of memory fails the run (the union's caps bound both)
           cargo +nightly fuzz run "${{ matrix.target }}" "$@" -- \
-            -max_total_time=${{ steps.dur.outputs.seconds }}
+            -max_total_time=${{ steps.dur.outputs.seconds }} -timeout=10 -rss_limit_mb=2048 2>&1 | tee run.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          # a run that executed no input measured nothing
+          runs=$(grep -oE 'Done [0-9]+ runs' run.log | grep -oE '[0-9]+' | tail -1)
+          echo "executed inputs: ${runs:-0}"
+          if [ "${runs:-0}" -eq 0 ]; then
+            echo "::error::fuzz target ${{ matrix.target }} executed 0 inputs"
+            exit 1
+          fi
 
       - name: Upload crash artifacts (if any)
         if: steps.run.outcome == 'failure'

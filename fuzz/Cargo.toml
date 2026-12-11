@@ -18,7 +18,7 @@ path = "../crates/alice-sfnt"
 [dependencies.alice-font]
 path = ".."
 default-features = false
-features = ["std"]
+features = ["std", "sfnt"]
 
 # cargo-machete false-positive 予防
 [package.metadata.cargo-machete]
@@ -54,6 +54,13 @@ members = ["."]
 [[bin]]
 name = "fuzz_sfnt_font"
 path = "fuzz_targets/fuzz_sfnt_font.rs"
+doc = false
+
+# parse -> curves -> union on arbitrary font bytes (seeds: those of fuzz_sfnt_font, same layout); a crash, a
+# timeout or the memory limit fails the job
+[[bin]]
+name = "fuzz_sfnt_union"
+path = "fuzz_targets/fuzz_sfnt_union.rs"
 doc = false
 
 [package.metadata.alice]
