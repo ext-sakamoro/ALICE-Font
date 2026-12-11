@@ -1076,6 +1076,15 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
                 }
             }
         }
+        // a quadratic link with the same two ends as a failing piece goes through those ends, so the rules above
+        // convert its piece (in this round when only lines fail, else once the round's quadratics are lines)
+        debug_assert!(failing.iter().all(|bad| {
+            links.iter().all(|&(link, k, _, _)| {
+                let same = (link.start() == bad.start() && link.end() == bad.end())
+                    || (link.start() == bad.end() && link.end() == bad.start());
+                !same || !matches!(segs[k], CurveSegment::Quad(..)) || !convert.is_empty()
+            })
+        }));
         if convert.is_empty() {
             // only lines fail: the line rounding is proven not to cross or leave a point open, so this is refused by
             // name, not mended
