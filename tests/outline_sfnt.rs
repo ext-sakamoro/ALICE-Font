@@ -141,21 +141,36 @@ fn every_page_glyph_reads_as_closed_curves_that_trace_the_flattened_outline() {
             flat.contours.len(),
             "{ch:?}: contours"
         );
+        // both as polylines built the same way (the start, then each piece's points after its start: a line's
+        // end, a quadratic's 1/8 .. 8/8), with repeated points and a closing repeat of the start removed (the
+        // flattened outline keeps an explicit closing point and zero-length lines; the curve outline drops them)
+        let tidy = |mut v: Vec<[f32; 2]>| {
+            v.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+            if v.len() > 1 {
+                let (f, l) = (v[0], v[v.len() - 1]);
+                if (f[0] - l[0]).abs() < 1e-6 && (f[1] - l[1]).abs() < 1e-6 {
+                    v.pop();
+                }
+            }
+            v
+        };
         for (cc, fc) in curves.contours().iter().zip(&flat.contours) {
-            let mut traced: Vec<[f32; 2]> = Vec::new();
+            let first = cc[0].start();
+            let mut traced: Vec<[f32; 2]> = vec![on_curve(first, first, first, 0.0)];
             for s in cc {
                 match *s {
-                    CurveSegment::Line(a, _) => traced.push(on_curve(a, a, a, 0.0)),
+                    CurveSegment::Line(_, b) => traced.push(on_curve(b, b, b, 0.0)),
                     CurveSegment::Quad(a, b, c) => {
                         quads += 1;
-                        for i in 0..8 {
+                        for i in 1..=8 {
                             traced.push(on_curve(a, b, c, i as f32 / 8.0));
                         }
                     }
                 }
             }
+            let (traced, fc) = (tidy(traced), tidy(fc.clone()));
             assert_eq!(traced.len(), fc.len(), "{ch:?}: points of a contour");
-            for (p, q) in traced.iter().zip(fc) {
+            for (p, q) in traced.iter().zip(&fc) {
                 assert!(
                     (p[0] - q[0]).abs() < 1e-5 && (p[1] - q[1]).abs() < 1e-5,
                     "{ch:?}: {p:?} vs {q:?}"
