@@ -874,6 +874,30 @@ fn merge_links(segs: &[CurveSegment], links: &[Link]) -> Result<Vec<CurveSegment
     net_by_direction(&once)
 }
 
+/// The grid points where the pieces going out and coming in differ in number, sorted
+fn unbalanced(pieces: &[CurveSegment]) -> Vec<[i32; 2]> {
+    let mut ends: Vec<([i32; 2], i32)> = pieces
+        .iter()
+        .flat_map(|p| [(p.start(), 1), (p.end(), -1)])
+        .collect();
+    ends.sort_unstable();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ends.len() {
+        let mut j = i;
+        let mut net = 0;
+        while j < ends.len() && ends[j].0 == ends[i].0 {
+            net += ends[j].1;
+            j += 1;
+        }
+        if net != 0 {
+            out.push(ends[i].0);
+        }
+        i = j;
+    }
+    out
+}
+
 /// The pieces with each quadratic listed in `convert` (sorted) replaced by the line chain through its points at
 /// `t = i / n` rounded to the grid, `n` the least with `|a - 2c + b| / (4 n^2) <= 1/4` (the chain's points then lie
 /// within 1/4 step of the curve before rounding, so within 1/4 + sqrt(2)/2 < 1 step after); the chain starts and ends
@@ -1041,16 +1065,41 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
             .ok_or(UnionError::OpenBoundary { ch })?;
         let failing: Vec<CurveSegment> = match merge_links(&segs, &links) {
             Err(twice) => alloc::vec![twice],
-            Ok(boundary) => match super::union_check::failing_links(&boundary, &mut budget) {
-                None => return Err(UnionError::TooComplex { ch }),
-                Some(f) if f.is_empty() => break boundary,
-                Some(f) => f.into_iter().map(|i| boundary[i]).collect(),
-            },
+            Ok(boundary) => {
+                // a grid point with more pieces going in than out (or the reverse) cannot close: the links around
+                // it are the failing ones (a quadratic rounded to its chord can leave such a point; the winding
+                // check would then fail somewhere else, away from the cause)
+                let open = unbalanced(&boundary);
+                if !open.is_empty() {
+                    links
+                        .iter()
+                        .map(|l| l.0)
+                        .filter(|l| open.contains(&l.start()) || open.contains(&l.end()))
+                        .collect()
+                } else {
+                    match super::union_check::failing_links(&boundary, &mut budget) {
+                        None => return Err(UnionError::TooComplex { ch }),
+                        Some(f) if f.is_empty() => break boundary,
+                        Some(f) => f.into_iter().map(|i| boundary[i]).collect(),
+                    }
+                }
+            }
+        };
+        // the quadratic pieces behind each failing piece, and behind any link with the same two ends (a quadratic link
+        // between the same grid points as a failing line is part of the same bundle: rounding laid them on one pair of
+        // pixels, but only links of one shape add up, so the quadratic must become lines for the bundle to net)
+        let ends = |x: &CurveSegment| {
+            let (a, b) = (x.start(), x.end());
+            if a <= b {
+                (a, b)
+            } else {
+                (b, a)
+            }
         };
         let mut convert: Vec<usize> = Vec::new();
         for bad in &failing {
             for &(link, k, _, _) in &links {
-                if (link == *bad || reversed(link) == *bad)
+                if (link == *bad || reversed(link) == *bad || ends(&link) == ends(bad))
                     && matches!(segs[k], CurveSegment::Quad(..))
                     && !convert.contains(&k)
                 {
@@ -1059,7 +1108,8 @@ pub fn union_nonzero(glyph: &CurveGlyph) -> Result<CurveGlyph, UnionError> {
             }
         }
         if convert.is_empty() {
-            // only lines fail: the line rounding is proven not to cross, so this is refused by name, not mended
+            // only lines fail: the line rounding is proven not to cross or leave a point open, so this is refused by
+            // name, not mended
             return Err(UnionError::RoundingCrossed { ch });
         }
         convert.sort_unstable();

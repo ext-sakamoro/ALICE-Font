@@ -342,12 +342,10 @@ fn a_glyph_beyond_the_work_bound_is_refused() {
 }
 
 #[test]
-fn two_quadratics_on_one_parabola_are_refused() {
+fn two_quadratics_on_one_parabola() {
     // a parabola and a piece of it (its first quarter: (0, 0)-(2, 4)-(4, 6) of (0, 0)-(8, 16)-(16, 0), scaled):
     // the two curves lie on one another along a stretch but are not the same quadratic, so their crossings are a
-    // stretch, not points. Long (at 100 times): the search stops at MAX_CROSS_WORK and says so; short: the halving
-    // ends and cuts the stretch at every grid step, and the boundary does not close (a count of crossings would not
-    // tell this from two nearly touching curves). Both refused by name
+    // stretch, not points. Long (at 100 times): the search stops at MAX_CROSS_WORK and says so
     let parabola = |k: i32, c: [i32; 2], b: [i32; 2]| {
         vec![
             vec![
@@ -365,11 +363,18 @@ fn two_quadratics_on_one_parabola_are_refused() {
         union_nonzero(&long),
         Err(UnionError::CurvesOverlap { ch: 'P' })
     );
+    // short: the halving ends and cuts the stretch at every grid step; the bundle that leaves open is redrawn as
+    // lines and the union closes, every vertex balanced
     let short = CurveGlyph::new('p', parabola(1, [2, 4], [4, 6]), 0).unwrap();
-    assert_eq!(
-        union_nonzero(&short),
-        Err(UnionError::OpenBoundary { ch: 'p' })
-    );
+    let u = union_nonzero(&short).unwrap_or_else(|e| panic!("{e}"));
+    let s: Vec<&CurveSegment> = u.contours().iter().flatten().collect();
+    for p in s.iter().map(|x| x.start()) {
+        assert_eq!(
+            s.iter().filter(|x| x.start() == p).count(),
+            s.iter().filter(|x| x.end() == p).count(),
+            "{p:?}"
+        );
+    }
 }
 
 /// The glyph with a copy of itself moved by (300, 200) grid steps laid over it: real curves that overlap (the
