@@ -133,7 +133,11 @@ fn real_glyphs_keep_their_coverage_and_lose_their_overlaps() {
     let off = [8.0, 12.0];
     let mut overlapped = 0;
     let mut compared = 0usize;
-    for ch in PAGE.chars().filter(|c| !c.is_whitespace()) {
+    // every 6th page glyph (the per-pixel reference is O(chords^2) a pixel, slow in a debug test build; the digest
+    // test below runs the union over every page glyph)
+    let mut tried = 0;
+    for ch in PAGE.chars().filter(|c| !c.is_whitespace()).step_by(6) {
+        tried += 1;
         let g = overlaid(&f.curves(ch).unwrap());
         let u = union_nonzero(&g).unwrap_or_else(|e| panic!("{e}"));
         let a = coverage_image(&to_ref(&g, px, off), size, size, 64);
@@ -159,7 +163,10 @@ fn real_glyphs_keep_their_coverage_and_lose_their_overlaps() {
     }
     assert!(compared > 0);
     // most overlaid glyphs overlap themselves (their plain sum exceeds the filled area)
-    assert!(overlapped > 100, "{overlapped} glyphs overlapped");
+    assert!(
+        tried >= 20 && overlapped * 10 >= tried * 8,
+        "{overlapped} of {tried} glyphs overlapped"
+    );
 }
 
 #[test]
