@@ -8,6 +8,22 @@ All notable changes to ALICE-Font will be documented in this file.
 
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
+### 破壊的変更 (0.10.0)
+
+版: `alice-font` 0.9.0 → 0.10.0
+
+- **Breaking:** 複数字の輪郭を字ごとの固定枠 (384 点 / 24 輪郭 / 4 字の UBO chunk) でなく、text 全体を 3 枚の data texture に置く 字ごとの点数・輪郭数の上限は無くなり、BIZ UDPGothic で 384 点を超えていた 511 字 (最大 ☃ 1,510 点 26 輪郭、䯂 25 輪郭、鰯 410 点) がそのまま詰まる 1 text は 1 回の instanced draw
+  - `MultiOutlineGlyphPayload::to_textures() -> OutlineTextures`: `points` (RGBA32F、1 texel に 2 点、text 全体の通し番号)、`contours` (RG32I、(text 全体の最初の点, 点数))、`glyphs` (RGBA32F、(advance, x offset, 最初の輪郭, 輪郭数)) 幅は `OUTLINE_TEXTURE_WIDTH` = 2048、行は必要な数だけ (最大 `OUTLINE_TEXTURE_MAX_ROWS` = 2048)、読むのは `texelFetch` のみ (NEAREST、mipmap なし)
+  - text 全体の上限は点 `OUTLINE_TEXTURE_MAX_POINTS` = 8,388,608 / 輪郭と字 `OUTLINE_TEXTURE_MAX_CONTOURS` = `OUTLINE_TEXTURE_MAX_GLYPHS` = 4,194,304 超える text は詰める時に `OutlinePackError::TextureFull { which, needed, max }` (切らない)
+  - `outline::texture_reference` (`point` / `contour` / `glyph` / `signed_distance`): texture を shader と同じ番地で読む CPU 版
+  - shader (`analytical_multi_outline` と `analytical_lattice_outline` の vert / frag) は uniform block を持たず、`uOutlinePoints` / `uOutlineContours` (isampler2D) / `uOutlineGlyphs` と `uTotalAdvance` を読む sampler は全部 highp (頂点段の sampler2D は既定で lowp のため)
+  - 削除: `to_std140_ubo_chunks` / `chunk_count` / `MULTI_OUTLINE_MAX_*` / `MULTI_OUTLINE_*_AREA_SIZE` / `MULTI_OUTLINE_UBO_SIZE` 字ごとの枠に関する `TooManyPoints` / `TooManyContours` は 1 字の payload (`pack_outline_for_shader`) にだけ残る
+  - 刻印の種類は `alice-font/textures/multi-outline/v3` (body は header 1 枠 + texture 3 枚、little-endian) v1 / v2 の file はそれぞれの種類でだけ読め、v3 としては読まない (試験 `the_old_multi_outline_forms_are_refused_as_the_moved_layout`、v2 の file は d591d0e の build が書いたもの)
+- **Breaking:** lattice の字の番号は chunk 内の slot (0..4) でなく text 内の通し番号 `lattice_vertices(glyph, glyphs, triangles, out)` は `glyph >= glyphs` を `LatticeError::Slot { glyph, glyphs }` で返す 変形量は `lattice_displacements(&lattices) -> LatticeDisplacements` が 1 枚の RG32F texture に置く (字 g の (n+2)² の block は列 (g mod P)(n+2)、行 ⌊g / P⌋(n+2)、P = `lattice_per_row(n)` = ⌊2048 / (n+2)⌋ を uniform `uLatticePerRow` で渡す) 字数の上限は min(4,194,304, P²) (n = 8 で 41,616)、超えれば `LatticeError::TextureFull { per_row, max, needed }`、字ごとに n が違えば `MixedNodesPerSide`
+- `FONT_SEMANTICS_CHECKED_AT` を 0.10.0 にした (固定入力の記録 bit と `FONT_SEMANTICS_ID` は不変、複数字の輪郭は記録 bit の対象外)
+- 移行: chunk ごとに UBO を差し替えて描いていた所は、`to_textures()` の 3 枚を texture unit に置いて 1 回の `drawArraysInstanced(…, glyph_count)` にする (`examples/analytical_outline_multi_poc`) lattice は `lattice_displacements` の texture と `uLatticePerRow` を渡し、頂点の字番号を text の通し番号にする
+- 試験: 旧枠を超える字 (40 点 / 410 点 9 輪郭 / 1,510 点 26 輪郭 / 564 点 25 輪郭) を詰め、texture を読む距離と raster の距離が 64×64 点で 1e-5 em 以内 (`tests/outline_textures.rs`)、2 行にまたがる text、必要な行だけ持つこと、各上限ちょうどは詰まり 1 つ超えると `TextureFull`、lattice の block が 2 行目に折り返す位置 (2048 が n+2 で割り切れない n = 64)、P² + 1 字の拒否
+
 ### 破壊的変更 (0.9.0)
 
 版: `alice-font` 0.8.0 → 0.9.0

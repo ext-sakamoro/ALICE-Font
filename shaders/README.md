@@ -14,8 +14,8 @@ S6.3.2b.3 milestone deliverable: **analytical fragment-shader path** with
 | `analytical_multi_glyph.frag.glsl` | Multi-kanji fragment shader (UBO 内 glyph 配列 flat index) |
 | **`analytical_outline.vert.glsl`** | **v0.6.0 outline path vertex (fullscreen quad)** |
 | **`analytical_outline.frag.glsl`** | **v0.6.0 outline path fragment (winding number test)** |
-| **`analytical_multi_outline.vert.glsl`** | **v0.6.1 multi-outline vertex (gl_InstanceID → per-glyph NDC)** |
-| **`analytical_multi_outline.frag.glsl`** | **v0.6.1 multi-outline fragment (flat UBO winding number)** |
+| **`analytical_multi_outline.vert.glsl`** | **multi-outline vertex (gl_InstanceID → uOutlineGlyphs の texel → per-glyph NDC)** |
+| **`analytical_multi_outline.frag.glsl`** | **multi-outline fragment (data texture 3 枚を texelFetch、winding number、0.10.0)** |
 
 ## Version history
 

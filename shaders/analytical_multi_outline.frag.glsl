@@ -1,41 +1,26 @@
 #version 300 es
-// ALICE-Font S6.3.3 v0.6.7 — instanced multi-outline fragment shader
+// ALICE-Font 0.10.0 — instanced multi-outline fragment shader
 //
-// vGlyphIdx (flat varying from vertex) で glyph 特定、flat UBO index で
-// per-glyph の point / contour 情報を参照、winding number test で
-// per-pixel inside/outside 判定。
-//
-// v0.6.7: MAX_CONTOURS_PER_GLYPH 12 → 16 (護 = 13 contours)。
-// 0.9.0: 16 → 24 (疊 20 / 鰻 19 / 鰹 17 / 鱗 17、常用・人名用を含む 3,680 字の実測) 上限を超える glyph は
-// Rust 側の pack が Err にし、切って詰めることはない
-// The loop below stops at the glyph's own contour count, so a glyph with few contours costs what it did.
-//
-// UBO layout (Rust `MultiOutlineGlyphPayload::to_std140_ubo_chunks` と一致):
-//   - uPoints[768]: 4 glyph × 384 point / 2 per vec4 = flat packed
-//   - uContourInfos[96]: 4 × 24 vec4 = per-contour (start_f, count_f, 0, 0)
-//     (start = 該当 glyph 内 point index、後で glyphIdx * 384 で offset 加算)
-//   - uGlyphMetas[4]: (advance, contour_count_f, x_offset, 0)
-//   - uTextMeta: (total_advance, chunk_glyph_count, 0, 0)
-//
-// Per-fragment cost: the glyph's own points (at most MAX_POINTS_PER_GLYPH = 384): the contour loop breaks at the
-// glyph's contour count and each contour's point loop at its point count, so the bounds only size the block.
+// vGlyphIdx (flat varying from the vertex shader) is the glyph's index in the text. The outline is read from
+// three data textures (Rust `MultiOutlineGlyphPayload::to_textures`), W = OUTLINE_WIDTH texels a row:
+//   - uOutlineGlyphs (RGBA32F): glyph g in texel (g % W, g / W) = (advance, x_offset, first contour, contour count)
+//   - uOutlineContours (RG32I): contour c in texel (c % W, c / W) = (first point, point count), text-global
+//   - uOutlinePoints (RGBA32F): point i in texel i / 2 (xy even, zw odd), texel t at (t % W, t / W)
+// A glyph holds any number of points and contours; the loops stop at the glyph's own counts, so a glyph costs
+// its own points. Sampled with texelFetch only (the textures are NEAREST without mipmaps).
 //
 // SPDX-License-Identifier: LicenseRef-Proprietary
 // Author: Moroya Sakamoto
 
 precision highp float;
+precision highp int;
 
-const int MAX_GLYPHS = 4;
-const int MAX_POINTS_PER_GLYPH = 384;
-const int MAX_CONTOURS_PER_GLYPH = 24;
+const int OUTLINE_WIDTH = 2048;
 
-layout(std140) uniform MultiOutlineBlock {
-    vec4 uPoints[MAX_GLYPHS * MAX_POINTS_PER_GLYPH / 2];
-    vec4 uContourInfos[MAX_GLYPHS * MAX_CONTOURS_PER_GLYPH];
-    vec4 uGlyphMetas[MAX_GLYPHS];
-    vec4 uTextMeta;
-};
-
+uniform highp sampler2D uOutlinePoints;
+uniform highp isampler2D uOutlineContours;
+uniform highp sampler2D uOutlineGlyphs;
+uniform float uTotalAdvance; // the text's advance, em
 uniform vec2 uCanvasSize; // the viewport's size, pixels
 uniform float uYPadding;  // em above and below the glyph box
 uniform vec2 uViewOrigin; // the viewport's lower left corner in the framebuffer, pixels (0 for a canvas of its own)
@@ -47,10 +32,14 @@ flat in int vGlyphIdx;
 in vec2 vUV;
 out vec4 fragColor;
 
-// Packed vec4 から global index (0..1023) の point (vec2) を取得。
-vec2 getPointGlobal(int globalIdx) {
-    vec4 packed = uPoints[globalIdx / 2];
-    return ((globalIdx & 1) == 0) ? packed.xy : packed.zw;
+ivec2 texelOf(int i) {
+    return ivec2(i % OUTLINE_WIDTH, i / OUTLINE_WIDTH);
+}
+
+// point i of the text
+vec2 outlinePoint(int i) {
+    vec4 packed = texelFetch(uOutlinePoints, texelOf(i / 2), 0);
+    return ((i & 1) == 0) ? packed.xy : packed.zw;
 }
 
 float sdSegment(vec2 p, vec2 a, vec2 b) {
@@ -70,7 +59,7 @@ float cross2d(vec2 a, vec2 b) {
 
 void main() {
     int glyphIdx = vGlyphIdx;
-    vec4 meta = uGlyphMetas[glyphIdx];
+    vec4 meta = texelFetch(uOutlineGlyphs, texelOf(glyphIdx), 0);
     // The glyph point of this pixel's centre, by the same expressions a CPU drawing of this shader uses
     // for a pixel centre: the quad's interpolated coordinate is not used, so the value does not depend on
     // where the rasterizer snaps the quad's corners
@@ -81,7 +70,7 @@ void main() {
     float nx = at.x / w * 2.0 - 1.0;
     float ny = 1.0 - (h - at.y) / h * 2.0;
     float emH = 1.0 + 2.0 * uYPadding;
-    float totalAdv = uTextMeta.x;
+    float totalAdv = uTotalAdvance;
     float canvasAspect = w / max(h, 1.0);
     float glyphAspect = totalAdv / emH;
     float sX = 1.0;
@@ -94,40 +83,30 @@ void main() {
     float v = (ny / sY + 1.0) * 0.5;
     float xEm = (nx / sX + 1.0) * 0.5 * totalAdv;
     float advance = meta.x;
-    float u = (xEm - meta.z) / advance;
+    float u = (xEm - meta.y) / advance;
     // outside this glyph's box: another instance (or nothing) owns the pixel
     if (advance <= 0.0 || u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0) {
         discard;
     }
     vec2 p = vec2(u, v * emH - uYPadding);
-    int contourCount = int(meta.y);
-
-    // 該当 glyph の point base offset (flat array 内)
-    int pointBase = glyphIdx * MAX_POINTS_PER_GLYPH;
-    // 該当 glyph の contour info base
-    int contourBase = glyphIdx * MAX_CONTOURS_PER_GLYPH;
+    int firstContour = int(meta.z);
+    int contourCount = int(meta.w);
 
     int wn = 0;
     float minDist = 1e10;
 
-    for (int c = 0; c < MAX_CONTOURS_PER_GLYPH; c++) {
-        if (c >= contourCount) {
-            break;
-        }
-        vec4 info = uContourInfos[contourBase + c];
-        int localStart = int(info.x); // glyph 内 point index
-        int count = int(info.y);
+    for (int c = 0; c < contourCount; c++) {
+        ivec2 info = texelFetch(uOutlineContours, texelOf(firstContour + c), 0).xy;
+        int start = info.x;
+        int count = info.y;
         if (count < 3) {
             continue;
         }
 
-        vec2 first = getPointGlobal(pointBase + localStart);
+        vec2 first = outlinePoint(start);
         vec2 prev = first;
-        for (int i = 1; i < MAX_POINTS_PER_GLYPH; i++) {
-            if (i >= count) {
-                break;
-            }
-            vec2 curr = getPointGlobal(pointBase + localStart + i);
+        for (int i = 1; i < count; i++) {
+            vec2 curr = outlinePoint(start + i);
             if (prev.y <= p.y) {
                 if (curr.y > p.y && cross2d(curr - prev, p - prev) > 0.0) {
                     wn++;

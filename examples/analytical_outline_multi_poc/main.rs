@@ -1,17 +1,18 @@
-//! ALICE-Font S6.3.3 v0.6.1 — instanced multi-outline shader PoC。
+//! ALICE-Font — instanced multi-outline shader PoC (0.10.0: the outline in three data textures)
 //!
 //! ```sh
 //! cargo run --example analytical_outline_multi_poc --features serde -- "三十囗田" out.html
-//! cargo run --example analytical_outline_multi_poc --features serde -- "三十三十" repeat.html
+//! cargo run --example analytical_outline_multi_poc --features serde -- "三十◎三十" ring.html
 //! ```
 //!
-//! Synthetic outline provider で multi-glyph outline text rendering。
+//! Synthetic outline provider で multi-glyph outline text rendering ◎ は 800 点 (旧 per-glyph 上限 384 を超える)
+//! 1 text = 1 drawArraysInstanced、輪郭は texture 3 枚 (texelFetch のみ)
 //! 実 BIZ UDPGothic outline は outline provider (L1) 経由で inject する design。
 //!
 //! SPDX-License-Identifier: LicenseRef-Proprietary; Sample outlines: synthetic, not from any copyrighted font.
 //! Author: Moroya Sakamoto
 
-use alice_font::outline::{pack_outline_string, OutlineGlyph, MULTI_OUTLINE_UBO_SIZE};
+use alice_font::outline::{pack_outline_string, OutlineGlyph, OUTLINE_TEXTURE_WIDTH};
 use std::io::Write;
 
 const TEMPLATE_HTML: &str = include_str!("template.html");
@@ -56,8 +57,25 @@ fn synthetic_outline(ch: char) -> Option<OutlineGlyph> {
             ],
             advance: 1.0,
         }),
+        '◎' => Some(OutlineGlyph {
+            codepoint: '◎',
+            contours: vec![ring(0.40, false), ring(0.30, true)],
+            advance: 1.0,
+        }),
         _ => None,
     }
+}
+
+/// a circle of 400 points around (0.5, 0.5), clockwise when `hole`
+#[allow(clippy::cast_precision_loss)]
+fn ring(r: f32, hole: bool) -> Vec<[f32; 2]> {
+    (0..400)
+        .map(|k| {
+            let a = std::f32::consts::TAU * k as f32 / 400.0;
+            let a = if hole { -a } else { a };
+            [0.5 + r * a.cos(), 0.5 + r * a.sin()]
+        })
+        .collect()
 }
 
 fn main() {
@@ -66,7 +84,7 @@ fn main() {
         eprintln!(
             "usage: cargo run --example analytical_outline_multi_poc --features serde -- <text> <output.html>"
         );
-        eprintln!("supported chars: 三 十 囗 田");
+        eprintln!("supported chars: 三 十 囗 田 ◎");
         std::process::exit(1);
     }
 
@@ -74,30 +92,17 @@ fn main() {
     let out_path = &args[2];
 
     let payload = pack_outline_string(text, synthetic_outline).unwrap_or_else(|e| {
-        eprintln!("error: {e} in text {text:?} (supported: 三 十 囗 田)");
+        eprintln!("error: {e} in text {text:?} (supported: 三 十 囗 田 ◎)");
         std::process::exit(2);
     });
 
     let glyph_count = payload.glyph_count();
-    let chunk_count = payload.chunk_count();
     let total_advance = payload.total_advance();
-
-    let ubo_chunks = payload.to_std140_ubo_chunks();
-    for c in &ubo_chunks {
-        assert_eq!(c.len(), MULTI_OUTLINE_UBO_SIZE);
-    }
-    let ubo_total_bytes = ubo_chunks.len() * MULTI_OUTLINE_UBO_SIZE;
-
-    let instance_counts: Vec<usize> = (0..chunk_count)
-        .map(|ci| {
-            let start = ci * alice_font::outline::MULTI_OUTLINE_MAX_GLYPHS;
-            let end = (start + alice_font::outline::MULTI_OUTLINE_MAX_GLYPHS).min(glyph_count);
-            end - start
-        })
-        .collect();
-
-    let ubo_chunks_json = serde_json::to_string(&ubo_chunks).expect("serde_json");
-    let instance_counts_json = serde_json::to_string(&instance_counts).expect("serde_json");
+    let tex = payload.to_textures();
+    let texture_bytes = tex.byte_len();
+    let points_json = serde_json::to_string(tex.points()).expect("serde_json");
+    let contours_json = serde_json::to_string(tex.contours()).expect("serde_json");
+    let glyphs_json = serde_json::to_string(tex.glyphs()).expect("serde_json");
 
     // v0.6.4: canvas は em box (幅 total_advance × 高さ 1 + 2 × Y_PAD_EM) の
     // aspect に合わせて sizing。descender / ascender 分の padding を確保。
@@ -110,40 +115,43 @@ fn main() {
     let html = TEMPLATE_HTML
         .replace("{{TEXT}}", text)
         .replace("{{GLYPH_COUNT}}", &glyph_count.to_string())
-        .replace("{{CHUNK_COUNT}}", &chunk_count.to_string())
-        .replace("{{UBO_TOTAL_BYTES}}", &ubo_total_bytes.to_string())
-        .replace("{{MULTI_UBO_SIZE}}", &MULTI_OUTLINE_UBO_SIZE.to_string())
+        .replace("{{TEXTURE_BYTES}}", &texture_bytes.to_string())
+        .replace("{{OUTLINE_WIDTH}}", &OUTLINE_TEXTURE_WIDTH.to_string())
+        .replace("{{POINTS_ROWS}}", &tex.points_rows().to_string())
+        .replace("{{CONTOURS_ROWS}}", &tex.contours_rows().to_string())
+        .replace("{{GLYPHS_ROWS}}", &tex.glyphs_rows().to_string())
         .replace("{{TOTAL_ADVANCE}}", &format!("{total_advance:.2}"))
+        .replace("{{TOTAL_ADVANCE_F32}}", &format!("{total_advance:?}"))
         .replace("{{CANVAS_W}}", &canvas_w.to_string())
         .replace("{{CANVAS_H}}", &canvas_h.to_string())
         .replace("{{Y_PAD_EM}}", &format!("{Y_PAD_EM}"))
         .replace("{{VERT_SHADER}}", VERT_SHADER)
         .replace("{{FRAG_SHADER}}", FRAG_SHADER)
-        .replace("{{UBO_CHUNKS_JSON}}", &ubo_chunks_json)
-        .replace("{{INSTANCE_COUNTS_JSON}}", &instance_counts_json);
+        .replace("{{POINTS_JSON}}", &points_json)
+        .replace("{{CONTOURS_JSON}}", &contours_json)
+        .replace("{{GLYPHS_JSON}}", &glyphs_json);
 
     let mut f = std::fs::File::create(out_path)
         .unwrap_or_else(|e| panic!("failed to create {out_path}: {e}"));
     f.write_all(html.as_bytes())
         .unwrap_or_else(|e| panic!("failed to write {out_path}: {e}"));
 
-    let draw_calls_before = glyph_count;
-    let draw_calls_after = chunk_count;
-    let reduction_pct = (draw_calls_after * 100)
-        .checked_div(draw_calls_before)
-        .map_or(0, |ratio| 100 - ratio);
-
     println!("✓ generated {out_path}");
     println!("  text: {text} ({} chars)", text.chars().count());
     println!("  glyphs packed: {glyph_count}");
+    println!(
+        "  points: {}, contours: {}",
+        payload.total_points(),
+        payload.contour_count()
+    );
     println!("  total advance: {total_advance:.2} em");
     println!("  canvas: {canvas_w}×{canvas_h} px");
+    println!("  draw calls: 1 (drawArraysInstanced, {glyph_count} instances)");
     println!(
-        "  chunks: {chunk_count} (each {MULTI_OUTLINE_UBO_SIZE}B fixed UBO、texture upload = 0)"
-    );
-    println!("  UBO total: {ubo_total_bytes} byte");
-    println!(
-        "  draw calls: {draw_calls_before} → {draw_calls_after} (-{reduction_pct}% via drawArraysInstanced)"
+        "  outline textures: {texture_bytes} byte (width {OUTLINE_TEXTURE_WIDTH}, rows {}/{}/{})",
+        tex.points_rows(),
+        tex.contours_rows(),
+        tex.glyphs_rows()
     );
     println!("  html size: {} byte", html.len());
     println!();

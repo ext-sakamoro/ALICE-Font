@@ -181,10 +181,35 @@ impl StampedForm for crate::outline::OutlineGlyphPayload {
 }
 
 impl StampedForm for crate::outline::MultiOutlineGlyphPayload {
-    // v2 (0.9.0): the per-glyph contour block grew from 16 to 24, so the chunk bytes of v1 are another layout
-    const KIND: &'static [u8] = b"alice-font/std140/multi-outline/v2";
+    // v3 (0.10.0): the outline moved from per-glyph UBO blocks to three data textures (no per-glyph limit),
+    // so the bytes of v1 and v2 are another layout. Body: a header frame (total advance f32, glyph count,
+    // and the rows of the points, contours and glyphs textures, u32 each, little-endian), then the three
+    // textures as uploaded, little-endian
+    const KIND: &'static [u8] = b"alice-font/textures/multi-outline/v3";
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "glyph counts and rows are below 2^23 (the texture limits)"
+    )]
     fn stamp_body(&self) -> Vec<u8> {
-        frame_chunks(&self.to_std140_ubo_chunks())
+        let tex = self.to_textures();
+        let mut header = Vec::with_capacity(20);
+        header.extend_from_slice(&tex.total_advance().to_le_bytes());
+        for v in [
+            tex.glyph_count(),
+            tex.points_rows(),
+            tex.contours_rows(),
+            tex.glyphs_rows(),
+        ] {
+            header.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        let points: Vec<u8> = tex.points().iter().flat_map(|x| x.to_le_bytes()).collect();
+        let contours: Vec<u8> = tex
+            .contours()
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        let glyphs: Vec<u8> = tex.glyphs().iter().flat_map(|x| x.to_le_bytes()).collect();
+        frame_chunks(&[header, points, contours, glyphs])
     }
 }
 

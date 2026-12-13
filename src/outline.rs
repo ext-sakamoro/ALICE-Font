@@ -171,6 +171,15 @@ pub enum OutlinePackError {
         /// the block's
         max: usize,
     },
+    /// The text does not fit in one of the outline textures (nothing is cut)
+    TextureFull {
+        /// the texture
+        which: TextureKind,
+        /// what the text needs (points, contours or glyphs)
+        needed: usize,
+        /// what the texture holds
+        max: usize,
+    },
     /// The layout does not hold one entry per glyph
     LayoutLength {
         /// glyphs
@@ -195,6 +204,12 @@ impl core::fmt::Display for OutlinePackError {
                 write!(
                     f,
                     "{ch:?} has {contours} contours, the shader holds {max} a glyph"
+                )
+            }
+            Self::TextureFull { which, needed, max } => {
+                write!(
+                    f,
+                    "the text needs {needed} {which}, the outline texture holds {max}"
                 )
             }
             Self::LayoutLength { glyphs, layout } => {
@@ -364,74 +379,63 @@ pub fn pack_outline_for_shader(
 }
 
 // ============================================================================
-// S6.3.3 (v0.6.1) — Multi-outline instanced rendering (chunk 分割)
+// Multi-outline text in data textures (0.10.0)
 // ============================================================================
 
-/// 1 chunk に pack できる最大 outline glyph 数 (WebGL2 16KB UBO min 内)。
-///
-/// v0.6.3: 6 → 4 に削減 (per-glyph point 数を 1.5 倍 256 → 384 にしたため、
-/// UBO fit 維持)。BIZ UDPGothic 実測で 議/感/務/義/海 等 300-400 pt の
-/// 複雑 kanji が 384 cap 内に収まり truncation artifact 解消。
-pub const MULTI_OUTLINE_MAX_GLYPHS: usize = 4;
+/// Width of every outline texture, texels: 2048 is the `MAX_TEXTURE_SIZE` WebGL2 guarantees, so the
+/// layout does not depend on the device; a text takes only the rows it needs
+pub const OUTLINE_TEXTURE_WIDTH: usize = 2048;
 
-/// Multi-outline UBO の per-glyph 最大 point 数。
-///
-/// v0.6.3: 256 → 384 に拡張 (BIZ UDPGothic complex kanji 実測結果反映)。
-/// 感 (371) / 議 (366) / 務 (355) / 義 (320) / 海 (299) が 384 cap 内に
-/// 収まり、全 measured 常用 kanji が truncate なしで完全描画可能。
-pub const MULTI_OUTLINE_MAX_POINTS_PER_GLYPH: usize = 384;
+/// Most rows of an outline texture (the guaranteed `MAX_TEXTURE_SIZE`)
+pub const OUTLINE_TEXTURE_MAX_ROWS: usize = 2048;
 
-/// Multi-outline UBO の per-glyph 最大 contour 数。
-///
-/// v0.6.7: 12 → 16 に拡張 (護 = 13 contour が truncate されていた事案解消)。
-/// 0.9.0: 16 → 24 (BIZ UDPGothic の常用・人名用を含む 3,680 字で 疊 20 / 鰻 19 / 鰹 17 / 鱗 17 が 16 を超え、
-/// 超えた contour は描かれていなかった) UBO CONTOURS_AREA は 1,024 → 1,536B、total UBO は 13,904B
-/// (WebGL2 の最小 16,384B 以内) shader は glyph の実際の contour 数で loop を抜けるので、普通の字の費用は変わらない
-pub const MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH: usize = 24;
+/// Most points of one text: 2 points a texel of the points texture
+pub const OUTLINE_TEXTURE_MAX_POINTS: usize = OUTLINE_TEXTURE_WIDTH * OUTLINE_TEXTURE_MAX_ROWS * 2;
 
-/// Multi-outline UBO 内 points area 総 byte 数。
-///
-/// v0.6.3: 4 glyph × 384 point × 8B (packed 2/vec4) = **12,288B**
-/// (=6 × 256 と同一、glyph/point tradeoff で 総量は偶然一致)。
-pub const MULTI_OUTLINE_POINTS_AREA_SIZE: usize =
-    (MULTI_OUTLINE_MAX_GLYPHS * MULTI_OUTLINE_MAX_POINTS_PER_GLYPH / 2) * 16;
+/// Most contours of one text: 1 contour a texel of the contours texture
+pub const OUTLINE_TEXTURE_MAX_CONTOURS: usize = OUTLINE_TEXTURE_WIDTH * OUTLINE_TEXTURE_MAX_ROWS;
 
-/// Multi-outline UBO 内 contour infos area (flat 4 × 24 vec4 = 96 vec4 = **1,536B**、0.9.0)。
-pub const MULTI_OUTLINE_CONTOURS_AREA_SIZE: usize =
-    MULTI_OUTLINE_MAX_GLYPHS * MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH * 16;
+/// Most glyphs of one text: 1 glyph a texel of the glyphs texture
+pub const OUTLINE_TEXTURE_MAX_GLYPHS: usize = OUTLINE_TEXTURE_WIDTH * OUTLINE_TEXTURE_MAX_ROWS;
 
-/// Multi-outline UBO 内 glyph metas area (4 vec4 = **64B**)。
-pub const MULTI_OUTLINE_METAS_AREA_SIZE: usize = MULTI_OUTLINE_MAX_GLYPHS * 16;
+/// Which outline texture a text does not fit in
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureKind {
+    /// `uOutlinePoints` ([`OUTLINE_TEXTURE_MAX_POINTS`])
+    Points,
+    /// `uOutlineContours` ([`OUTLINE_TEXTURE_MAX_CONTOURS`])
+    Contours,
+    /// `uOutlineGlyphs` ([`OUTLINE_TEXTURE_MAX_GLYPHS`])
+    Glyphs,
+}
 
-/// Multi-outline UBO 総 byte 数 (fixed per chunk = **13,904B**、0.9.0)。
-///
-/// 0.9.0 layout (`shaders/analytical_multi_outline.frag.glsl` と bit-exact 一致):
-/// - Offset 0..12,288: `vec4 uPoints[768]` (flat 4 glyph × 384 point packed 2/vec4)
-/// - Offset 12,288..13,824: `vec4 uContourInfos[96]` (flat 4 × 24 contour info)
-/// - Offset 13,824..13,888: `vec4 uGlyphMetas[4]` (advance, contour_count, x_offset, 0)
-/// - Offset 13,888..13,904: `vec4 uTextMeta` (total_advance, chunk_glyph_count, 0, 0)
-///
-/// 13,904 / 16,384 (WebGL2 min UBO) = 84.9% 使用、safe headroom 2,480B。
-pub const MULTI_OUTLINE_UBO_SIZE: usize = MULTI_OUTLINE_POINTS_AREA_SIZE
-    + MULTI_OUTLINE_CONTOURS_AREA_SIZE
-    + MULTI_OUTLINE_METAS_AREA_SIZE
-    + 16;
+impl core::fmt::Display for TextureKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Points => "points",
+            Self::Contours => "contours",
+            Self::Glyphs => "glyphs",
+        })
+    }
+}
 
-/// The vertex shader (GLSL ES 3.00, WebGL2) that reads [`MultiOutlineGlyphPayload::to_std140_ubo_chunks`]:
-/// one instance per glyph, the text's em box fitted into the canvas with its aspect kept, each quad grown
-/// by a pixel so the fragment shader sees every pixel of the glyph's box
+/// The vertex shader (GLSL ES 3.00, WebGL2) that reads [`MultiOutlineGlyphPayload::to_textures`]: one
+/// instance per glyph (`gl_InstanceID` is the glyph's index in the text), the text's em box fitted into the
+/// canvas with its aspect kept, each quad grown by a pixel so the fragment shader sees every pixel of the
+/// glyph's box
 ///
-/// Uniforms: the `MultiOutlineBlock` block, `uCanvasSize` (pixels) and `uYPadding` (em above and
-/// below the baseline box); attribute `aQuadPos` (the unit quad, -1..1)
+/// Uniforms: `uOutlineGlyphs` (`highp sampler2D`, RGBA32F), `uTotalAdvance` (em), `uCanvasSize` (pixels)
+/// and `uYPadding` (em above and below the baseline box); attribute `aQuadPos` (the unit quad, -1..1)
 pub const MULTI_OUTLINE_VERT_GLSL: &str =
     include_str!("../shaders/analytical_multi_outline.vert.glsl");
 
 /// The fragment shader (GLSL ES 3.00, WebGL2) paired with [`MULTI_OUTLINE_VERT_GLSL`]: the glyph point
 /// of each pixel is computed from its centre (`gl_FragCoord` less `uViewOrigin`, the viewport's lower
-/// left; uniforms `uCanvasSize` and `uYPadding` as for the vertex shader), outside the glyph's box the
-/// pixel is discarded; the nonzero
-/// winding of the glyph's contours for inside, the nearest segment for the distance, and
-/// `1 - smoothstep(-uAntiAlias, uAntiAlias, d)` for the coverage that mixes `uBgColor` to `uFgColor`
+/// left; uniforms `uCanvasSize`, `uYPadding` and `uTotalAdvance` as for the vertex shader), outside the
+/// glyph's box the pixel is discarded; the nonzero winding of the glyph's contours for inside, the nearest
+/// segment for the distance, and `1 - smoothstep(-uAntiAlias, uAntiAlias, d)` for the coverage that mixes
+/// `uBgColor` to `uFgColor`; the outline is read from `uOutlinePoints` (RGBA32F), `uOutlineContours`
+/// (RG32I) and `uOutlineGlyphs` (RGBA32F), all `highp`, sampled with `texelFetch` (no filtering)
 pub const MULTI_OUTLINE_FRAG_GLSL: &str =
     include_str!("../shaders/analytical_multi_outline.frag.glsl");
 
@@ -446,14 +450,15 @@ pub struct OutlineGlyphLayout {
     pub advance: f32,
 }
 
-/// Multi-glyph outline text payload (v0.6.1 S6.3.3)。
+/// A text of outlines, every glyph whole: the glyphs, where each sits, and the text's advance
 ///
-/// Instanced rendering + chunk 分割で任意長 text 対応。1 chunk = 最大
-/// [`MULTI_OUTLINE_MAX_GLYPHS`] (4) glyph、超過分は次 chunk へ。
+/// Drawn with one instanced draw from three data textures ([`Self::to_textures`]): a glyph holds any
+/// number of points and contours; only the whole text is bounded, by the textures' size
+/// ([`OUTLINE_TEXTURE_MAX_POINTS`], [`OUTLINE_TEXTURE_MAX_CONTOURS`], [`OUTLINE_TEXTURE_MAX_GLYPHS`])
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MultiOutlineGlyphPayload {
-    /// 各 glyph の outline (reading order、未登録 char は skip)、各 glyph は per-glyph block の上限以内
+    /// 各 glyph の outline (reading order、未登録 char は skip)
     glyphs: Vec<OutlineGlyph>,
     /// 各 glyph の text layout 配置 (glyph と同じ数)。
     layout: Vec<OutlineGlyphLayout>,
@@ -466,9 +471,8 @@ impl MultiOutlineGlyphPayload {
     ///
     /// # Errors
     /// [`OutlinePackError::NoGlyph`] when there is no glyph, [`OutlinePackError::LayoutLength`] when the layout
-    /// does not hold one entry per glyph, and the first glyph past [`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] /
-    /// [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`] as [`OutlinePackError`] (nothing is cut); a glyph without contours
-    /// (a space) is placed and draws nothing
+    /// does not hold one entry per glyph, and [`OutlinePackError::TextureFull`] naming the texture the text
+    /// does not fit in (nothing is cut); a glyph without contours (a space) is placed and draws nothing
     pub fn new(
         glyphs: Vec<OutlineGlyph>,
         layout: Vec<OutlineGlyphLayout>,
@@ -483,12 +487,24 @@ impl MultiOutlineGlyphPayload {
                 layout: layout.len(),
             });
         }
-        for g in &glyphs {
-            check_limits(
-                g,
-                MULTI_OUTLINE_MAX_POINTS_PER_GLYPH,
-                MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH,
-            )?;
+        let points: usize = glyphs.iter().map(OutlineGlyph::total_points).sum();
+        let contours: usize = glyphs.iter().map(OutlineGlyph::contour_count).sum();
+        for (which, needed, max) in [
+            (TextureKind::Points, points, OUTLINE_TEXTURE_MAX_POINTS),
+            (
+                TextureKind::Contours,
+                contours,
+                OUTLINE_TEXTURE_MAX_CONTOURS,
+            ),
+            (
+                TextureKind::Glyphs,
+                glyphs.len(),
+                OUTLINE_TEXTURE_MAX_GLYPHS,
+            ),
+        ] {
+            if needed > max {
+                return Err(OutlinePackError::TextureFull { which, needed, max });
+            }
         }
         Ok(Self {
             glyphs,
@@ -503,146 +519,269 @@ impl MultiOutlineGlyphPayload {
         &self.glyphs
     }
 
-    /// Each glyph's placement (one entry per glyph)
+    /// Where each glyph sits, one entry per glyph
     #[must_use]
     pub fn layout(&self) -> &[OutlineGlyphLayout] {
         &self.layout
     }
 
-    /// The text's advance (em)
+    /// The text's advance, em
     #[must_use]
     pub fn total_advance(&self) -> f32 {
         self.total_advance
     }
 
-    /// Glyph 数。
+    /// How many glyphs (instances of the draw)
     #[must_use]
     pub fn glyph_count(&self) -> usize {
         self.glyphs.len()
     }
 
-    /// Chunk 数 (`ceil(glyph_count / MULTI_OUTLINE_MAX_GLYPHS)`)。
+    /// Points of the whole text
     #[must_use]
-    pub fn chunk_count(&self) -> usize {
-        self.glyphs.len().div_ceil(MULTI_OUTLINE_MAX_GLYPHS)
+    pub fn total_points(&self) -> usize {
+        self.glyphs.iter().map(OutlineGlyph::total_points).sum()
     }
 
-    /// std140 UBO chunks 生成 (each = 9,872 byte fixed)。
-    ///
-    /// Flat layout (`shaders/analytical_multi_outline.frag.glsl` と一致):
-    /// - Section 1: 全 glyph の全 point (flat)
-    /// - Section 2: 全 glyph の全 contour info (flat)
-    /// - Section 3: per-glyph meta (advance, contour_count, x_offset, 0)
-    /// - Section 4: uTextMeta (total_advance, chunk_glyph_count, 0, 0)
+    /// Contours of the whole text
     #[must_use]
-    pub fn to_std140_ubo_chunks(&self) -> Vec<Vec<u8>> {
-        let n_chunks = self.chunk_count();
-        let mut chunks = Vec::with_capacity(n_chunks);
-        for chunk_idx in 0..n_chunks {
-            let start = chunk_idx * MULTI_OUTLINE_MAX_GLYPHS;
-            let end = (start + MULTI_OUTLINE_MAX_GLYPHS).min(self.glyphs.len());
-            let chunk_glyph_count = end - start;
-            let mut out = Vec::with_capacity(MULTI_OUTLINE_UBO_SIZE);
+    pub fn contour_count(&self) -> usize {
+        self.glyphs.iter().map(OutlineGlyph::contour_count).sum()
+    }
 
-            // ---------- Section 1: points (8 glyph × 128 point、flat packed 2/vec4) ----------
-            for i in start..end {
-                write_glyph_points_padded(&mut out, &self.glyphs[i]);
+    /// The three textures the shaders read (see [`OutlineTextures`])
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "contour starts and counts are below 2^23 (the texture limits), exact in f32"
+    )]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "point indices and counts are below 2^24 (the texture limits), in i32"
+    )]
+    pub fn to_textures(&self) -> OutlineTextures {
+        let w = OUTLINE_TEXTURE_WIDTH;
+        let points_rows = self.total_points().div_ceil(2 * w).max(1);
+        let contours_rows = self.contour_count().div_ceil(w).max(1);
+        let glyphs_rows = self.glyphs.len().div_ceil(w).max(1);
+        let mut points = alloc::vec![0f32; points_rows * w * 4];
+        let mut contours = alloc::vec![0i32; contours_rows * w * 2];
+        let mut glyphs = alloc::vec![0f32; glyphs_rows * w * 4];
+        let mut point = 0usize;
+        let mut contour = 0usize;
+        for (g, (glyph, at)) in self.glyphs.iter().zip(&self.layout).enumerate() {
+            let first_contour = contour;
+            for c in &glyph.contours {
+                contours[contour * 2] = point as i32;
+                contours[contour * 2 + 1] = c.len() as i32;
+                contour += 1;
+                for p in c {
+                    points[point * 2] = p[0];
+                    points[point * 2 + 1] = p[1];
+                    point += 1;
+                }
             }
-            // 未使用 glyph slot は zero-fill (128 point × 8B = 1024B / glyph)
-            for _ in chunk_glyph_count..MULTI_OUTLINE_MAX_GLYPHS {
-                out.extend_from_slice(&[0u8; MULTI_OUTLINE_MAX_POINTS_PER_GLYPH * 8]);
-            }
-            debug_assert_eq!(out.len(), MULTI_OUTLINE_POINTS_AREA_SIZE);
-
-            // ---------- Section 2: contour infos (8 × 12 vec4、flat) ----------
-            for i in start..end {
-                write_glyph_contour_infos_padded(&mut out, &self.glyphs[i]);
-            }
-            for _ in chunk_glyph_count..MULTI_OUTLINE_MAX_GLYPHS {
-                out.extend_from_slice(&[0u8; MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH * 16]);
-            }
-            debug_assert_eq!(
-                out.len(),
-                MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE
-            );
-
-            // ---------- Section 3: per-glyph meta (advance, contour_count, x_offset, 0) ----------
-            for i in start..end {
-                let glyph = &self.glyphs[i];
-                let layout = self.layout[i];
-                out.extend_from_slice(&layout.advance.to_le_bytes());
-                #[allow(clippy::cast_precision_loss)]
-                let contour_count_f = glyph.contour_count() as f32;
-                out.extend_from_slice(&contour_count_f.to_le_bytes());
-                out.extend_from_slice(&layout.x_offset.to_le_bytes());
-                out.extend_from_slice(&0f32.to_le_bytes());
-            }
-            for _ in chunk_glyph_count..MULTI_OUTLINE_MAX_GLYPHS {
-                out.extend_from_slice(&[0u8; 16]);
-            }
-            debug_assert_eq!(
-                out.len(),
-                MULTI_OUTLINE_POINTS_AREA_SIZE
-                    + MULTI_OUTLINE_CONTOURS_AREA_SIZE
-                    + MULTI_OUTLINE_METAS_AREA_SIZE
-            );
-
-            // ---------- Section 4: uTextMeta ----------
-            out.extend_from_slice(&self.total_advance.to_le_bytes());
-            #[allow(clippy::cast_precision_loss)]
-            let count_f = chunk_glyph_count as f32;
-            out.extend_from_slice(&count_f.to_le_bytes());
-            out.extend_from_slice(&0f32.to_le_bytes());
-            out.extend_from_slice(&0f32.to_le_bytes());
-
-            debug_assert_eq!(out.len(), MULTI_OUTLINE_UBO_SIZE);
-            chunks.push(out);
+            glyphs[g * 4] = at.advance;
+            glyphs[g * 4 + 1] = at.x_offset;
+            glyphs[g * 4 + 2] = first_contour as f32;
+            glyphs[g * 4 + 3] = glyph.contours.len() as f32;
         }
-        chunks
+        OutlineTextures {
+            points,
+            contours,
+            glyphs,
+            points_rows,
+            contours_rows,
+            glyphs_rows,
+            total_advance: self.total_advance,
+            glyph_count: self.glyphs.len(),
+        }
     }
 }
 
-/// Write per-glyph point section (padded to `MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`、
-/// 2 point/vec4 packed = 128 point × 8B = 1,024B)。
-fn write_glyph_points_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
-    // the payload's glyphs are within the block (MultiOutlineGlyphPayload::new), so every point is written
-    let mut flat_points: Vec<[f32; 2]> = Vec::new();
-    for contour in &glyph.contours {
-        flat_points.extend_from_slice(contour);
+/// The outline of a text in three textures, each [`OUTLINE_TEXTURE_WIDTH`] texels wide and as many rows as
+/// the text needs (at least 1), rows from texel 0 (upload with `texImage2D` row 0 first):
+///
+/// - `uOutlinePoints` (RGBA32F, [`Self::points`]): every point of the text in reading order, 2 a texel
+///   (`xy` the even point, `zw` the odd one); point `i` is in texel `i / 2` at
+///   `(texel % W, texel / W)`
+/// - `uOutlineContours` (RG32I, [`Self::contours`]): contour `c` of the text in texel
+///   `(c % W, c / W)` as (first point, point count)
+/// - `uOutlineGlyphs` (RGBA32F, [`Self::glyphs`]): glyph `g` in texel `(g % W, g / W)` as
+///   (advance, x offset, first contour, contour count); the two counts are integers below 2^23, exact in f32
+///
+/// Sample with `texelFetch` (no filtering, no mipmaps: `NEAREST`, `TEXTURE_MAX_LEVEL` 0)
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineTextures {
+    points: Vec<f32>,
+    contours: Vec<i32>,
+    glyphs: Vec<f32>,
+    points_rows: usize,
+    contours_rows: usize,
+    glyphs_rows: usize,
+    total_advance: f32,
+    glyph_count: usize,
+}
+
+impl OutlineTextures {
+    /// `uOutlinePoints`, RGBA32F, `W x points_rows` texels
+    #[must_use]
+    pub fn points(&self) -> &[f32] {
+        &self.points
     }
-    while flat_points.len() < MULTI_OUTLINE_MAX_POINTS_PER_GLYPH {
-        flat_points.push([0.0, 0.0]);
+
+    /// `uOutlineContours`, RG32I, `W x contours_rows` texels
+    #[must_use]
+    pub fn contours(&self) -> &[i32] {
+        &self.contours
     }
-    for chunk in flat_points.chunks(2) {
-        out.extend_from_slice(&chunk[0][0].to_le_bytes());
-        out.extend_from_slice(&chunk[0][1].to_le_bytes());
-        out.extend_from_slice(&chunk[1][0].to_le_bytes());
-        out.extend_from_slice(&chunk[1][1].to_le_bytes());
+
+    /// `uOutlineGlyphs`, RGBA32F, `W x glyphs_rows` texels
+    #[must_use]
+    pub fn glyphs(&self) -> &[f32] {
+        &self.glyphs
+    }
+
+    /// Rows of `uOutlinePoints`
+    #[must_use]
+    pub fn points_rows(&self) -> usize {
+        self.points_rows
+    }
+
+    /// Rows of `uOutlineContours`
+    #[must_use]
+    pub fn contours_rows(&self) -> usize {
+        self.contours_rows
+    }
+
+    /// Rows of `uOutlineGlyphs`
+    #[must_use]
+    pub fn glyphs_rows(&self) -> usize {
+        self.glyphs_rows
+    }
+
+    /// The text's advance (`uTotalAdvance`), em
+    #[must_use]
+    pub fn total_advance(&self) -> f32 {
+        self.total_advance
+    }
+
+    /// The glyphs of the text (instances of the draw)
+    #[must_use]
+    pub fn glyph_count(&self) -> usize {
+        self.glyph_count
+    }
+
+    /// Bytes of the three textures as uploaded (4 bytes a channel)
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        4 * (self.points.len() + self.contours.len() + self.glyphs.len())
     }
 }
 
-/// Write per-glyph contour info section (padded to `MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`
-/// = 12 vec4 = 192B、per contour: start_f, count_f, 0, 0)。
-fn write_glyph_contour_infos_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
-    // within the block (MultiOutlineGlyphPayload::new): every contour is written whole
-    let mut cursor = 0u32;
-    let mut written = 0;
-    for contour in &glyph.contours {
-        #[allow(clippy::cast_precision_loss)]
-        let start_f = cursor as f32;
-        #[allow(clippy::cast_precision_loss)]
-        let count_f = contour.len() as f32;
-        out.extend_from_slice(&start_f.to_le_bytes());
-        out.extend_from_slice(&count_f.to_le_bytes());
-        out.extend_from_slice(&0f32.to_le_bytes());
-        out.extend_from_slice(&0f32.to_le_bytes());
-        #[allow(clippy::cast_possible_truncation)]
-        let contour_u32 = contour.len() as u32;
-        cursor += contour_u32;
-        written += 1;
+/// The outline evaluation of [`MULTI_OUTLINE_FRAG_GLSL`] on the CPU, reading the textures by the shader's
+/// own index arithmetic: what the shader computes for a point of a glyph's box, so a drawing of the shader
+/// can be checked against a pack-independent reference ([`rasterize`]) without a GPU
+pub mod texture_reference {
+    use super::{OutlineTextures, OUTLINE_TEXTURE_WIDTH};
+    use crate::law_float::{law_clamp_f32, law_min_f32};
+
+    fn texel_f(data: &[f32], channels: usize, index: usize) -> &[f32] {
+        // texel (index % W, index / W) of a W-wide texture stored row after row
+        let (x, y) = (index % OUTLINE_TEXTURE_WIDTH, index / OUTLINE_TEXTURE_WIDTH);
+        let at = (y * OUTLINE_TEXTURE_WIDTH + x) * channels;
+        &data[at..at + channels]
     }
-    for _ in written..MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH {
-        out.extend_from_slice(&[0u8; 16]);
+
+    /// Point `i` of the text (the shader's `outlinePoint`)
+    #[must_use]
+    pub fn point(tex: &OutlineTextures, i: usize) -> [f32; 2] {
+        let t = texel_f(&tex.points, 4, i / 2);
+        if i.is_multiple_of(2) {
+            [t[0], t[1]]
+        } else {
+            [t[2], t[3]]
+        }
+    }
+
+    /// Contour `c` of the text as (first point, point count) (the shader's `outlineContour`)
+    #[must_use]
+    #[allow(clippy::cast_sign_loss, reason = "the pack writes non-negative values")]
+    pub fn contour(tex: &OutlineTextures, c: usize) -> (usize, usize) {
+        let (x, y) = (c % OUTLINE_TEXTURE_WIDTH, c / OUTLINE_TEXTURE_WIDTH);
+        let at = (y * OUTLINE_TEXTURE_WIDTH + x) * 2;
+        (tex.contours[at] as usize, tex.contours[at + 1] as usize)
+    }
+
+    /// Glyph `g` as (advance, x offset, first contour, contour count) (the shader's `outlineGlyph`)
+    #[must_use]
+    pub fn glyph(tex: &OutlineTextures, g: usize) -> [f32; 4] {
+        let t = texel_f(&tex.glyphs, 4, g);
+        [t[0], t[1], t[2], t[3]]
+    }
+
+    fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+        let (bx, by) = (b[0] - a[0], b[1] - a[1]);
+        let (px, py) = (p[0] - a[0], p[1] - a[1]);
+        let len2 = bx * bx + by * by;
+        if len2 < 1e-12 {
+            return alice_det_math::ops::sqrt(px * px + py * py);
+        }
+        let t = law_clamp_f32((px * bx + py * by) / len2, 0.0, 1.0);
+        let (dx, dy) = (px - bx * t, py - by * t);
+        alice_det_math::ops::sqrt(dx * dx + dy * dy)
+    }
+
+    fn cross(a: [f32; 2], b: [f32; 2]) -> f32 {
+        a[0] * b[1] - a[1] * b[0]
+    }
+
+    /// The signed distance the fragment shader computes at glyph-box point `p` of glyph `g`: the nearest
+    /// segment of the glyph's contours, negative where the nonzero winding number is not 0 (contours of
+    /// fewer than 3 points are skipped, as in the shader)
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the counts are integers below 2^23 written by the pack, exact in f32"
+    )]
+    pub fn signed_distance(tex: &OutlineTextures, g: usize, p: [f32; 2]) -> f32 {
+        let meta = glyph(tex, g);
+        let (first_contour, contours) = (meta[2] as usize, meta[3] as usize);
+        let mut winding = 0i32;
+        let mut nearest = 1e10f32;
+        for c in first_contour..first_contour + contours {
+            let (start, count) = contour(tex, c);
+            if count < 3 {
+                continue;
+            }
+            let first = point(tex, start);
+            let mut prev = first;
+            for i in 1..=count {
+                let curr = if i == count {
+                    first
+                } else {
+                    point(tex, start + i)
+                };
+                let edge = [curr[0] - prev[0], curr[1] - prev[1]];
+                let rel = [p[0] - prev[0], p[1] - prev[1]];
+                if prev[1] <= p[1] {
+                    if curr[1] > p[1] && cross(edge, rel) > 0.0 {
+                        winding += 1;
+                    }
+                } else if curr[1] <= p[1] && cross(edge, rel) < 0.0 {
+                    winding -= 1;
+                }
+                nearest = law_min_f32(nearest, segment_distance(p, prev, curr));
+                prev = curr;
+            }
+        }
+        if winding != 0 {
+            -nearest
+        } else {
+            nearest
+        }
     }
 }
 
@@ -654,9 +793,10 @@ fn write_glyph_contour_infos_padded(out: &mut Vec<u8>, glyph: &OutlineGlyph) {
 /// A char the provider gives no outline for is left out (the caller counts what is missing).
 ///
 /// # Errors
-/// [`OutlinePackError::NoGlyph`] when no char of the text has an outline; a glyph past the per-glyph block
-/// ([`MULTI_OUTLINE_MAX_POINTS_PER_GLYPH`] / [`MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH`]) as [`OutlinePackError`]
-/// (nothing is cut: fit such a glyph to the block first); a space (no contours) is placed and draws nothing
+/// [`OutlinePackError::NoGlyph`] when no char of the text has an outline; a text past the outline textures
+/// ([`OUTLINE_TEXTURE_MAX_POINTS`] / [`OUTLINE_TEXTURE_MAX_CONTOURS`] / [`OUTLINE_TEXTURE_MAX_GLYPHS`]) as
+/// [`OutlinePackError::TextureFull`] (nothing is cut; a glyph has no limit of its own); a space (no contours)
+/// is placed and draws nothing
 pub fn pack_outline_string(
     text: &str,
     provider: impl Fn(char) -> Option<OutlineGlyph>,
@@ -824,21 +964,6 @@ mod tests {
     }
 
     #[test]
-    fn multi_outline_ubo_size_is_fixed_13904_bytes() {
-        // 0.9.0: 4 glyph × 384 pt × 8B + 4 × 24 × 16 + 4 × 16 + 16 = 13,904
-        assert_eq!(MULTI_OUTLINE_UBO_SIZE, 12_288 + 1_536 + 64 + 16);
-        assert_eq!(MULTI_OUTLINE_UBO_SIZE, 13_904);
-    }
-
-    #[test]
-    fn multi_outline_ubo_fits_in_16kb_webgl2_min_spec() {
-        const _: () = assert!(
-            MULTI_OUTLINE_UBO_SIZE <= 16 * 1024,
-            "MULTI_OUTLINE_UBO_SIZE > 16 KB webgl2 min"
-        );
-    }
-
-    #[test]
     fn pack_outline_string_empty_text_returns_none() {
         let provider = |_: char| None::<OutlineGlyph>;
         assert_eq!(
@@ -858,110 +983,57 @@ mod tests {
         };
         let text = pack_outline_string("三十三", provider).unwrap();
         assert_eq!(text.glyph_count(), 3);
-        assert_eq!(text.chunk_count(), 1);
         assert_eq!(text.layout[0].x_offset, 0.0);
         assert_eq!(text.layout[1].x_offset, 1.0);
         assert_eq!(text.layout[2].x_offset, 2.0);
         assert!((text.total_advance - 3.0).abs() < 1e-6);
     }
 
+    /// oracle: the layout stated on [`OutlineTextures`], written out by hand for 三 (3 contours of 4
+    /// points) then 十 (2 contours of 4 points): points in text order 2 a texel, contours as (first point
+    /// text-global, count), glyphs as (advance, x offset, first contour, contour count)
     #[test]
-    fn multi_outline_ubo_chunk_size_is_fixed() {
-        let three = sample_three();
-        let provider = |_: char| Some(three.clone());
-        let text = pack_outline_string("三三三", provider).unwrap();
-        let chunks = text.to_std140_ubo_chunks();
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].len(), MULTI_OUTLINE_UBO_SIZE);
-    }
-
-    #[test]
-    fn multi_outline_5_glyphs_splits_to_2_chunks() {
-        // v0.6.3: MAX_GLYPHS=4 → 5 chars で 4+1 split。
-        let three = sample_three();
-        let provider = |_: char| Some(three.clone());
-        let text = pack_outline_string("三三三三三", provider).unwrap();
-        assert_eq!(text.glyph_count(), 5);
-        assert_eq!(text.chunk_count(), 2);
-        let chunks = text.to_std140_ubo_chunks();
-        assert_eq!(chunks.len(), 2);
-        for c in &chunks {
-            assert_eq!(c.len(), MULTI_OUTLINE_UBO_SIZE);
-        }
-    }
-
-    #[test]
-    fn multi_outline_4_glyphs_still_single_chunk() {
-        // v0.6.3: MAX_GLYPHS=4 境界値、ちょうど 1 chunk 満載。
-        let three = sample_three();
-        let provider = |_: char| Some(three.clone());
-        let text = pack_outline_string("三三三三", provider).unwrap();
-        assert_eq!(text.glyph_count(), 4);
-        assert_eq!(text.chunk_count(), 1);
-    }
-
-    #[test]
-    fn multi_outline_first_glyph_points_bit_exact() {
-        let three = sample_three();
-        let provider = |_: char| Some(three.clone());
-        let text = pack_outline_string("三", provider).unwrap();
-        let chunk = &text.to_std140_ubo_chunks()[0];
-        // First point of first glyph = (0.15, 0.75) at offset 0..8
-        assert_eq!(&chunk[0..4], &0.15f32.to_le_bytes());
-        assert_eq!(&chunk[4..8], &0.75f32.to_le_bytes());
-    }
-
-    #[test]
-    fn multi_outline_per_glyph_meta_encodes_advance_contour_count_xoffset() {
+    fn the_textures_hold_the_text_in_the_stated_layout() {
         let three = sample_three();
         let ten = sample_ten();
-        let provider = move |c: char| match c {
+        let text = pack_outline_string("三十", |c| match c {
             '三' => Some(three.clone()),
             '十' => Some(ten.clone()),
             _ => None,
-        };
-        let text = pack_outline_string("三十", provider).unwrap();
-        let chunk = &text.to_std140_ubo_chunks()[0];
-        // 0.9.0: uGlyphMetas at offset 12,288 + 1,536 = 13,824
-        let meta_area = MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE;
-        assert_eq!(meta_area, 13_824);
-        // Glyph 0 (三): advance=1.0, contour_count=3, x_offset=0.0
-        assert_eq!(&chunk[meta_area..meta_area + 4], &1.0f32.to_le_bytes());
-        assert_eq!(&chunk[meta_area + 4..meta_area + 8], &3.0f32.to_le_bytes());
-        assert_eq!(&chunk[meta_area + 8..meta_area + 12], &0.0f32.to_le_bytes());
-        // Glyph 1 (十): advance=1.0, contour_count=2, x_offset=1.0 (+16)
+        })
+        .unwrap();
+        let tex = text.to_textures();
         assert_eq!(
-            &chunk[meta_area + 16..meta_area + 20],
-            &1.0f32.to_le_bytes()
+            (tex.points_rows(), tex.contours_rows(), tex.glyphs_rows()),
+            (1, 1, 1)
         );
+        let flat: Vec<[f32; 2]> = three
+            .contours
+            .iter()
+            .chain(&ten.contours)
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(flat.len(), 20);
+        for (i, p) in flat.iter().enumerate() {
+            assert_eq!(&tex.points()[2 * i..2 * i + 2], p, "point {i}");
+        }
+        assert!(tex.points()[40..].iter().all(|&x| x == 0.0));
+        assert_eq!(&tex.contours()[..10], &[0, 4, 4, 4, 8, 4, 12, 4, 16, 4]);
         assert_eq!(
-            &chunk[meta_area + 20..meta_area + 24],
-            &2.0f32.to_le_bytes()
+            &tex.glyphs()[..8],
+            &[1.0, 0.0, 0.0, 3.0, 1.0, 1.0, 3.0, 2.0]
         );
-        assert_eq!(
-            &chunk[meta_area + 24..meta_area + 28],
-            &1.0f32.to_le_bytes()
-        );
+        assert_eq!(tex.total_advance(), 2.0);
+        assert_eq!(tex.glyph_count(), 2);
+        assert_eq!(tex.byte_len(), 4 * OUTLINE_TEXTURE_WIDTH * (4 + 2 + 4));
     }
 
+    /// the shaders read the textures the pack writes: the same width, highp samplers in every stage (the
+    /// vertex stage's sampler2D defaults to lowp in GLSL ES 3.00), texelFetch only, and no uniform block
+    /// left from the per-glyph layout (the lattice shaders read the same textures)
     #[test]
-    fn multi_outline_utext_meta_encodes_total_advance_and_glyph_count() {
-        let three = sample_three();
-        let provider = |_: char| Some(three.clone());
-        let text = pack_outline_string("三三三", provider).unwrap();
-        let chunk = &text.to_std140_ubo_chunks()[0];
-        let tm = MULTI_OUTLINE_POINTS_AREA_SIZE
-            + MULTI_OUTLINE_CONTOURS_AREA_SIZE
-            + MULTI_OUTLINE_METAS_AREA_SIZE;
-        assert_eq!(tm, 13_888);
-        assert_eq!(&chunk[tm..tm + 4], &3.0f32.to_le_bytes()); // total_advance
-        assert_eq!(&chunk[tm + 4..tm + 8], &3.0f32.to_le_bytes()); // chunk_glyph_count
-    }
-
-    #[test]
-    fn shipped_shader_text_matches_the_ubo_layout() {
-        // the lattice shaders read the same block, so their sizes are the same constants (a lattice const left
-        // behind would size the block differently from the bytes)
+    fn shipped_shader_text_matches_the_texture_layout() {
         for src in [
             MULTI_OUTLINE_VERT_GLSL,
             MULTI_OUTLINE_FRAG_GLSL,
@@ -969,16 +1041,24 @@ mod tests {
             lattice::LATTICE_OUTLINE_FRAG_GLSL,
         ] {
             assert!(src.starts_with("#version 300 es"));
-            assert!(src.contains("layout(std140) uniform MultiOutlineBlock"));
             assert!(src.contains(&alloc::format!(
-                "const int MAX_GLYPHS = {MULTI_OUTLINE_MAX_GLYPHS};"
+                "const int OUTLINE_WIDTH = {OUTLINE_TEXTURE_WIDTH};"
             )));
-            assert!(src.contains(&alloc::format!(
-                "const int MAX_POINTS_PER_GLYPH = {MULTI_OUTLINE_MAX_POINTS_PER_GLYPH};"
-            )));
-            assert!(src.contains(&alloc::format!(
-                "const int MAX_CONTOURS_PER_GLYPH = {MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH};"
-            )));
+            assert!(src.contains("uniform highp sampler2D uOutlineGlyphs;"));
+            assert!(src.contains("uniform float uTotalAdvance;"));
+            assert!(src.contains("precision highp int;"));
+            for gone in [
+                "MultiOutlineBlock",
+                "MAX_POINTS_PER_GLYPH",
+                "MAX_CONTOURS_PER_GLYPH",
+                "texture(",
+            ] {
+                assert!(!src.contains(gone), "{gone}");
+            }
+        }
+        for src in [MULTI_OUTLINE_FRAG_GLSL, lattice::LATTICE_OUTLINE_FRAG_GLSL] {
+            assert!(src.contains("uniform highp sampler2D uOutlinePoints;"));
+            assert!(src.contains("uniform highp isampler2D uOutlineContours;"));
         }
         assert!(MULTI_OUTLINE_VERT_GLSL.contains("gl_InstanceID"));
         assert!(MULTI_OUTLINE_FRAG_GLSL.contains("smoothstep(-uAntiAlias, uAntiAlias, sd)"));
@@ -1011,62 +1091,18 @@ mod tests {
         }
     }
 
-    /// a glyph past the per-glyph points is refused with its count, never cut (before 0.9.0 the points past
-    /// 384 were dropped and the glyph drawn with strokes missing)
+    /// a glyph past the old per-glyph block (384 points, 24 contours) is packed whole: its last point and
+    /// its last contour are in the textures where the layout puts them
     #[test]
-    fn a_glyph_past_the_points_is_refused_not_cut() {
-        let over = ring_glyph('機', 4, 97); // 388 points
-        assert_eq!(
-            pack_outline_string("機", |_| Some(over.clone())),
-            Err(OutlinePackError::TooManyPoints {
-                ch: '機',
-                points: 388,
-                max: MULTI_OUTLINE_MAX_POINTS_PER_GLYPH,
-            })
-        );
-        // the same in the single-glyph payload, against its own block
-        let single_over = ring_glyph('機', 2, OUTLINE_MAX_POINTS / 2 + 1);
-        assert!(matches!(
-            pack_outline_for_shader(&single_over),
-            Err(OutlinePackError::TooManyPoints { ch: '機', .. })
-        ));
-    }
-
-    /// 24 contours a glyph pack whole (疊 has 20); the 25th is refused
-    #[test]
-    fn twenty_four_contours_pack_and_twenty_five_are_refused() {
-        let at = ring_glyph('疊', MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH, 8);
-        let text = pack_outline_string("疊", |_| Some(at.clone())).expect("24 contours fit");
-        let chunk = &text.to_std140_ubo_chunks()[0];
-        assert_eq!(chunk.len(), MULTI_OUTLINE_UBO_SIZE);
-        // every contour is written: the last one starts at 23 x 8 and holds 8 points
-        let last = MULTI_OUTLINE_POINTS_AREA_SIZE + 16 * (MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH - 1);
-        assert_eq!(&chunk[last..last + 4], &(8.0f32 * 23.0).to_le_bytes());
-        assert_eq!(&chunk[last + 4..last + 8], &8.0f32.to_le_bytes());
-        let meta = MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE;
-        assert_eq!(&chunk[meta + 4..meta + 8], &24.0f32.to_le_bytes());
-        let over = ring_glyph('疊', MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH + 1, 8);
-        assert_eq!(
-            pack_outline_string("疊", |_| Some(over.clone())),
-            Err(OutlinePackError::TooManyContours {
-                ch: '疊',
-                contours: 25,
-                max: MULTI_OUTLINE_MAX_CONTOURS_PER_GLYPH,
-            })
-        );
-    }
-
-    /// a glyph at exactly the block's points is written whole: its last point is in the chunk
-    #[test]
-    fn a_glyph_at_the_points_is_written_whole() {
-        let full = ring_glyph('満', 3, MULTI_OUTLINE_MAX_POINTS_PER_GLYPH / 3);
-        assert_eq!(full.total_points(), MULTI_OUTLINE_MAX_POINTS_PER_GLYPH);
-        let text = pack_outline_string("満", |_| Some(full.clone())).expect("fits");
-        let chunk = &text.to_std140_ubo_chunks()[0];
-        let last = full.contours[2][full.contours[2].len() - 1];
-        let at = (MULTI_OUTLINE_MAX_POINTS_PER_GLYPH - 1) * 8;
-        assert_eq!(&chunk[at..at + 4], &last[0].to_le_bytes());
-        assert_eq!(&chunk[at + 4..at + 8], &last[1].to_le_bytes());
+    fn a_glyph_past_the_old_block_is_packed_whole() {
+        let big = ring_glyph('☃', 26, 60); // 1560 points, 26 contours
+        let tex = pack_outline_string("☃", |_| Some(big.clone()))
+            .expect("packs")
+            .to_textures();
+        let last = big.contours[25][59];
+        assert_eq!(&tex.points()[2 * 1559..2 * 1560], &last);
+        assert_eq!(&tex.contours()[2 * 25..2 * 26], &[25 * 60, 60]);
+        assert_eq!(&tex.glyphs()[..4], &[1.0, 0.0, 0.0, 26.0]);
     }
 
     /// a payload is made only with one layout entry per glyph
@@ -1093,8 +1129,8 @@ mod tests {
         );
     }
 
-    /// the single-glyph payload refuses a glyph past its own contour block (16), never the multi block's (24): a
-    /// glyph of 17 contours would underflow the padding of to_std140_bytes if it were let through
+    /// the single-glyph payload refuses a glyph past its own contour block (16): a glyph of 17 contours would
+    /// underflow the padding of to_std140_bytes if it were let through
     #[test]
     fn the_single_glyph_payload_refuses_contours_past_its_block() {
         let g = ring_glyph('疊', OUTLINE_MAX_CONTOURS + 1, 4);
@@ -1114,7 +1150,7 @@ mod tests {
     }
 
     /// a text with a space packs: the space (no contours) advances and draws nothing (0.9.0 first refused it as
-    /// Empty, which broke every paragraph with a space)
+    /// Empty, which broke every paragraph with a space); its glyph texel holds 0 contours
     #[test]
     fn a_text_with_a_space_packs() {
         let three = sample_three();
@@ -1134,8 +1170,8 @@ mod tests {
         assert_eq!(text.glyph_count(), 3);
         assert_eq!(text.glyphs()[1].contour_count(), 0);
         assert!((text.total_advance() - 2.25).abs() < 1e-6);
-        let chunk = &text.to_std140_ubo_chunks()[0];
-        let meta = MULTI_OUTLINE_POINTS_AREA_SIZE + MULTI_OUTLINE_CONTOURS_AREA_SIZE;
-        assert_eq!(&chunk[meta + 16 + 4..meta + 16 + 8], &0.0f32.to_le_bytes());
+        let tex = text.to_textures();
+        assert_eq!(&tex.glyphs()[4..8], &[0.25, 1.0, 3.0, 0.0]);
+        assert_eq!(&tex.glyphs()[8..12], &[1.0, 1.25, 3.0, 3.0]);
     }
 }
