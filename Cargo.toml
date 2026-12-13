@@ -90,6 +90,11 @@ name = "analytical_outline_multi_poc"
 path = "examples/analytical_outline_multi_poc/main.rs"
 required-features = ["serde"]
 
+[[example]]
+name = "outline_texture_parity"
+path = "examples/outline_texture_parity/main.rs"
+required-features = ["serde"]
+
 # S6.4 v0.7.0: zero-asset parametric skeleton demo (radicals + IDS → shader)
 [[example]]
 name = "s64_zero_asset_demo"

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>ALICE-Font outline texture parity</title></head>
+<body>
+<canvas id="c" width="{{W}}" height="{{H}}"></canvas>
+<script id="vert-shader" type="x-shader/x-vertex">
+{{VERT_SHADER}}
+</script>
+<script id="frag-shader" type="x-shader/x-fragment">
+{{FRAG_SHADER}}
+</script>
+<script>
+"use strict";
+const W = {{OUTLINE_WIDTH}};
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false });
+function fail(msg) { console.error("parity: " + msg); throw new Error(msg); }
+if (!gl) fail("no webgl2");
+function compile(kind, src) {
+  const s = gl.createShader(kind); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) fail("compile: " + gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById("vert-shader").textContent.trim()));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById("frag-shader").textContent.trim()));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) fail("link: " + gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const pos = gl.getAttribLocation(prog, "aQuadPos");
+gl.enableVertexAttribArray(pos); gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+function texture(unit, name, internal, format, type, data, rows) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+  for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+                        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, W, rows, 0, format, type, data);
+  gl.uniform1i(gl.getUniformLocation(prog, name), unit);
+}
+texture(0, "uOutlinePoints", gl.RGBA32F, gl.RGBA, gl.FLOAT, new Float32Array({{POINTS_JSON}}), {{POINTS_ROWS}});
+texture(1, "uOutlineContours", gl.RG32I, gl.RG_INTEGER, gl.INT, new Int32Array({{CONTOURS_JSON}}), {{CONTOURS_ROWS}});
+texture(2, "uOutlineGlyphs", gl.RGBA32F, gl.RGBA, gl.FLOAT, new Float32Array({{GLYPHS_JSON}}), {{GLYPHS_ROWS}});
+gl.uniform1f(gl.getUniformLocation(prog, "uTotalAdvance"), {{TOTAL_ADVANCE}});
+gl.uniform2f(gl.getUniformLocation(prog, "uCanvasSize"), canvas.width, canvas.height);
+gl.uniform1f(gl.getUniformLocation(prog, "uYPadding"), {{Y_PAD_EM}});
+gl.uniform2f(gl.getUniformLocation(prog, "uViewOrigin"), 0, 0);
+gl.uniform4f(gl.getUniformLocation(prog, "uFgColor"), 1, 1, 1, 1);
+gl.uniform4f(gl.getUniformLocation(prog, "uBgColor"), 0, 0, 0, 1);
+gl.uniform1f(gl.getUniformLocation(prog, "uAntiAlias"), {{ANTI_ALIAS_EM}});
+gl.viewport(0, 0, canvas.width, canvas.height);
+gl.disable(gl.BLEND);
+gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, {{GLYPH_COUNT}});
+const px = new Uint8Array(canvas.width * canvas.height * 4);
+gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+const err = gl.getError();
+if (err !== 0) fail("gl error " + err);
+const EXPECTED = {{EXPECTED_JSON}};
+let edge = 0, off1 = 0, worse = 0, first = "";
+for (let i = 0; i < EXPECTED.length; i++) {
+  const e = EXPECTED[i], g = px[4 * i];
+  if (e > 0 && e < 255) edge++;
+  const d = Math.abs(g - e);
+  if (d === 1) off1++;
+  if (d > 1) { worse++; if (!first) first = ` first at x ${i % canvas.width} y ${Math.floor(i / canvas.width)} gpu ${g} cpu ${e}`; }
+}
+console.info(`parity: pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}${first}`);
+</script>
+</body>
+</html>
