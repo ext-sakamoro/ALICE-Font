@@ -3,6 +3,8 @@
 //! `tests/data/previous-id/` holds what alice-font at 4b50232 wrote (the build whose identifier folded
 //! alice-det-math's whole identifier, `210bcb70…`). The files are that build's output, not made here: each
 //! carries the identifier computed under the old value, and its body is byte for byte what this build computes.
+//! `tests/data/previous-id-3c75/` holds the same four forms written by d591d0e (identifier `3c75cddd…`, before the
+//! outline textures were folded): only the identifier differs from what this build writes.
 //! The multi-outline form is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2) and 0.10.0
 //! moved it again to three data textures (tag v3), so the files of v1 (4b50232) and v2 (d591d0e) still read under
 //! their own tags but are refused as the form this build writes.
@@ -22,13 +24,19 @@ use alice_font::MetaFontParams;
 use alice_zip::law_id::LawIdHasher;
 
 const OLD: &str = "210bcb70027cfb9415d15c7b752e2c0ee4350965ca8651285dc713af117366fd";
+/// The identifier of 0.8.0 / 0.9.0 (d591d0e), before the outline textures were folded
+const BEFORE_TEXTURES: &str = "3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232";
 
-fn old_id() -> [u8; 32] {
+fn unhex(s: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&OLD[2 * i..2 * i + 2], 16).expect("hex digit");
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex digit");
     }
     out
+}
+
+fn old_id() -> [u8; 32] {
+    unhex(OLD)
 }
 
 fn star_over_box() -> OutlineGlyph {
@@ -64,31 +72,53 @@ fn analytical() -> AnalyticalGlyphPayload {
     pack_glyph_for_shader('森', &MetaFontParams::sans_regular()).expect("packs")
 }
 
+/// The files of one earlier build, in the order of [`bodies`]
+type Files = [&'static [u8]; 4];
+
+const FILES_210B: Files = [
+    include_bytes!("data/previous-id/analytical.bin"),
+    include_bytes!("data/previous-id/multi-analytical.bin"),
+    include_bytes!("data/previous-id/outline.bin"),
+    include_bytes!("data/previous-id/skeleton.bin"),
+];
+
+/// What d591d0e (identifier `3c75cddd…`) wrote for the same four forms
+const FILES_3C75: Files = [
+    include_bytes!("data/previous-id-3c75/analytical.bin"),
+    include_bytes!("data/previous-id-3c75/multi-analytical.bin"),
+    include_bytes!("data/previous-id-3c75/outline.bin"),
+    include_bytes!("data/previous-id-3c75/skeleton.bin"),
+];
+
 /// (file, the form's tag, the body this build computes)
 fn forms() -> Vec<(&'static [u8], &'static [u8], Vec<u8>)> {
+    forms_of(&FILES_210B)
+}
+
+fn forms_of(files: &Files) -> Vec<(&'static [u8], &'static [u8], Vec<u8>)> {
     let sans = MetaFontParams::sans_regular();
     vec![
         (
-            include_bytes!("data/previous-id/analytical.bin"),
+            files[0],
             <AnalyticalGlyphPayload as StampedForm>::KIND,
             analytical().stamp_body(),
         ),
         (
-            include_bytes!("data/previous-id/multi-analytical.bin"),
+            files[1],
             <MultiGlyphPayload as StampedForm>::KIND,
             pack_string_for_shader("森林", &sans)
                 .expect("packs")
                 .stamp_body(),
         ),
         (
-            include_bytes!("data/previous-id/outline.bin"),
+            files[2],
             <OutlineGlyphPayload as StampedForm>::KIND,
             pack_outline_for_shader(&star_over_box())
                 .expect("packs")
                 .stamp_body(),
         ),
         (
-            include_bytes!("data/previous-id/skeleton.bin"),
+            files[3],
             <MultiSkeletonGlyphPayload as StampedForm>::KIND,
             pack_skeleton_string("三", dsl_lookup)
                 .expect("packs")
@@ -118,6 +148,24 @@ fn old_stamped_forms_read_and_their_bodies_are_what_this_build_computes() {
             .bytes(&body)
             .finish();
         assert_ne!(stored, this, "the file is not this build's stamp");
+        assert_eq!(read(kind, file).expect("reads"), &body[..]);
+    }
+}
+
+/// The forms d591d0e stamped under `3c75cddd…` still read: the four bodies are byte for byte what this build
+/// computes, and only the identifier moved (the outline textures were folded in)
+#[test]
+fn forms_stamped_before_the_textures_were_folded_still_read() {
+    let before = unhex(BEFORE_TEXTURES);
+    assert!(PREVIOUS_SEMANTICS_IDS.contains(&before));
+    assert_ne!(FONT_SEMANTICS_ID, before);
+    for (file, kind, body) in forms_of(&FILES_3C75) {
+        let stored = LawIdHasher::new(kind, &before).bytes(&body).finish();
+        assert_eq!(
+            file[12..HEADER_LEN],
+            stored,
+            "the file carries the identifier under 3c75cddd"
+        );
         assert_eq!(read(kind, file).expect("reads"), &body[..]);
     }
 }

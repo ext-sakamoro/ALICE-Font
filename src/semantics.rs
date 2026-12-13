@@ -3,7 +3,7 @@
 //! The recorded-bit goldens in `tests/semantics_golden.rs` pin the bytes a fixed set of glyph computations
 //! produces: the outline rasteriser's signed distance field, the parametric glyph generator's field, the pen
 //! half-width over a sweep of stroke angles, the medial axis of a shape, the three shader payloads in their
-//! std140 layout, and the styled raster of a glyph with a fixed effect stack. [`FONT_SEMANTICS_ID`] folds those
+//! std140 layout, the outline textures of a text, and the styled raster of a glyph with a fixed effect stack. [`FONT_SEMANTICS_ID`] folds those
 //! digests with [`DET_MATH_PINS`], the identifier of each alice-det-math function this crate calls
 //! ([`DET_MATH_FUNCTIONS`]). Two builds with the same identifier compute the same bytes for every pinned
 //! scenario. A function of alice-det-math this crate does not call moves nothing; one it calls stops the compile.
@@ -11,7 +11,7 @@
 //! # Hex form
 //!
 //! ```text
-//! 3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232
+//! 7bf9c2ab33baee408cd63452a4753372eb4277b88a4688adbaffa825dfca5190
 //! ```
 //!
 //! # Fold
@@ -81,6 +81,10 @@ pub const FONT_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "skeleton string payload std140",
         hex32("12bc9dac20827a3c9a86d1548d401f977ca844af2da73b3c73550d9a27770134"),
+    ),
+    (
+        "multi outline textures",
+        hex32("a6bf184fc113abc44afefb758c88db0230fa52e0de212e621b6cd22ce10f2b7a"),
     ),
     (
         "styled glyph pixels",
@@ -182,11 +186,14 @@ pub const FONT_SEMANTICS_CHECKED_AT: (&str, &str) = ("0.10.0", "1.98.1");
 /// Content hash of what this crate computes for fixed inputs: the fold of [`FONT_SEMANTICS_PINS`]
 /// described in the [module documentation](self)
 pub const FONT_SEMANTICS_ID: [u8; 32] =
-    hex32("3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232");
+    hex32("7bf9c2ab33baee408cd63452a4753372eb4277b88a4688adbaffa825dfca5190");
 
 /// The values [`FONT_SEMANTICS_ID`] had before: a stamped form under one of them was computed to the same bytes
 /// this build computes, so [`crate::law_stamp::read`] reads it. `210bcb70…` folded alice-det-math's whole
-/// identifier; the eight recorded outputs are the same under it.
-pub const PREVIOUS_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(
-    "210bcb70027cfb9415d15c7b752e2c0ee4350965ca8651285dc713af117366fd",
-)];
+/// identifier; the eight recorded outputs are the same under it. `3c75cddd…` (0.8.0 / 0.9.0) did not fold the
+/// outline textures; the eight outputs it folded are the same now, and a multi-outline form stamped under it
+/// carries an earlier kind, which this build does not read.
+pub const PREVIOUS_SEMANTICS_IDS: &[[u8; 32]] = &[
+    hex32("210bcb70027cfb9415d15c7b752e2c0ee4350965ca8651285dc713af117366fd"),
+    hex32("3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232"),
+];
