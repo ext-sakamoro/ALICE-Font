@@ -101,6 +101,14 @@ impl<'a> SfntGlyphs<'a> {
         })
     }
 
+    /// The face's weight class (`OS/2` usWeightClass, 400 regular, 700 bold), `None` when the font has no `OS/2`
+    ///
+    /// # Errors
+    /// [`SfntGlyphError::Parse`] when the `OS/2` table ends before the field or holds a value outside 1..=1000
+    pub fn weight_class(&self) -> Result<Option<u16>, SfntGlyphError> {
+        self.font.weight_class().map_err(SfntGlyphError::Parse)
+    }
+
     /// Whether the font maps `ch` to a glyph
     ///
     /// A cmap that can not be read, or a font with no Unicode subtable this reader reads, answers `false` here;

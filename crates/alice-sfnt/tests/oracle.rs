@@ -184,3 +184,71 @@ fn bad_glyph_ids_are_errors() {
         ErrorKind::BadGlyph
     );
 }
+
+// oracle for the weight class: quad.ttf read apart from alice-sfnt (python, struct over the table directory):
+// the `OS/2` record is the directory's first, at byte 12 (its length field at 24), the table at 296, 96 bytes
+// long, usWeightClass at 300 = 400. The patched copies below change only those bytes.
+const OS2_RECORD: usize = 12;
+const OS2_LENGTH_FIELD: usize = 24;
+const OS2_WEIGHT: usize = 300;
+
+fn quad_with(patch: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut b = QUAD.to_vec();
+    patch(&mut b);
+    b
+}
+
+#[test]
+fn weight_class_reads_os2() {
+    assert_eq!(&QUAD[OS2_RECORD..OS2_RECORD + 4], b"OS/2");
+    assert_eq!(
+        Font::parse(QUAD, 0).unwrap().weight_class().unwrap(),
+        Some(400)
+    );
+    let bold = quad_with(|b| b[OS2_WEIGHT..OS2_WEIGHT + 2].copy_from_slice(&700u16.to_be_bytes()));
+    assert_eq!(
+        Font::parse(&bold, 0).unwrap().weight_class().unwrap(),
+        Some(700)
+    );
+    // every face of the collection (both 400 in the python read)
+    for i in 0..fonts_in(PAIR).unwrap() {
+        assert_eq!(
+            Font::parse(PAIR, i).unwrap().weight_class().unwrap(),
+            Some(400)
+        );
+    }
+}
+
+#[test]
+fn weight_class_without_os2_is_none() {
+    // the record's tag renamed: the font has no `OS/2`
+    let none = quad_with(|b| b[OS2_RECORD..OS2_RECORD + 4].copy_from_slice(b"XS/2"));
+    assert_eq!(Font::parse(&none, 0).unwrap().weight_class().unwrap(), None);
+}
+
+#[test]
+fn weight_class_refuses_a_short_table_and_an_out_of_range_value() {
+    // the table cut to 5 bytes: the field (bytes 4..6) is not all there
+    let short = quad_with(|b| {
+        b[OS2_LENGTH_FIELD..OS2_LENGTH_FIELD + 4].copy_from_slice(&5u32.to_be_bytes())
+    });
+    let font = Font::parse(&short, 0).unwrap();
+    assert_eq!(font.weight_class().unwrap_err().kind, ErrorKind::Truncated);
+    // 6 bytes is enough
+    let six = quad_with(|b| {
+        b[OS2_LENGTH_FIELD..OS2_LENGTH_FIELD + 4].copy_from_slice(&6u32.to_be_bytes())
+    });
+    assert_eq!(
+        Font::parse(&six, 0).unwrap().weight_class().unwrap(),
+        Some(400)
+    );
+    for (value, ok) in [(0u16, false), (1, true), (1000, true), (1001, false)] {
+        let b = quad_with(|b| b[OS2_WEIGHT..OS2_WEIGHT + 2].copy_from_slice(&value.to_be_bytes()));
+        let got = Font::parse(&b, 0).unwrap().weight_class();
+        if ok {
+            assert_eq!(got.unwrap(), Some(value));
+        } else {
+            assert_eq!(got.unwrap_err().kind, ErrorKind::Malformed, "{value}");
+        }
+    }
+}

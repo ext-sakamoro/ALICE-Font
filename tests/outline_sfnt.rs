@@ -114,3 +114,15 @@ fn a_font_whose_only_char_maps_are_skipped_formats_is_unsupported_not_every_char
     let f = SfntGlyphs::parse(FONT).unwrap();
     assert!(matches!(f.glyph('Z'), Err(SfntGlyphError::NotInFont('Z'))));
 }
+
+/// the weight class passes through from the font: the fixture has no `OS/2` table (read apart from the crate, a
+/// python walk of its table directory), so `None`; alice-sfnt's test font quad.ttf has 400
+#[test]
+fn weight_class_passes_through() {
+    let font = SfntGlyphs::parse(FONT).unwrap();
+    assert_eq!(font.weight_class().unwrap(), None);
+    // alice-sfnt's quad.ttf has one, 400 (python read of its OS/2 at byte 300)
+    let quad =
+        SfntGlyphs::parse(include_bytes!("../crates/alice-sfnt/tests/fonts/quad.ttf")).unwrap();
+    assert_eq!(quad.weight_class().unwrap(), Some(400));
+}

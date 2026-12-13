@@ -124,6 +124,7 @@ pub struct Font<'a> {
     hmtx: Option<(&'a [u8], u16)>,
     cmap: Option<cmap::Cmap<'a>>,
     outlines: Outlines<'a>,
+    os2: Option<&'a [u8]>,
 }
 
 fn table<'a>(data: &'a [u8], records: &'a [u8], tag: &[u8; 4]) -> Result<Option<&'a [u8]>> {
@@ -228,18 +229,40 @@ impl<'a> Font<'a> {
             Outlines::None
         };
 
+        let os2 = table(data, records, b"OS/2")?;
+
         Ok(Font {
             units_per_em,
             num_glyphs,
             hmtx,
             cmap,
             outlines,
+            os2,
         })
     }
 
     /// Font units per em (16..=16384).
     pub fn units_per_em(&self) -> u16 {
         self.units_per_em
+    }
+
+    /// The face's weight class, the `OS/2` table's `usWeightClass` (100 thin, 400 regular, 700 bold, 900 black),
+    /// or `None` when the font has no `OS/2` table. The field is read when asked for.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Truncated`] when the `OS/2` table ends before the field, [`ErrorKind::Malformed`] when the
+    /// value is outside 1..=1000 (the range the OpenType specification gives).
+    pub fn weight_class(&self) -> Result<Option<u16>> {
+        let Some(os2) = self.os2 else {
+            return Ok(None);
+        };
+        let mut r = Reader::new(os2, "OS/2");
+        r.skip(4)?;
+        let weight = r.u16()?;
+        if !(1..=1000).contains(&weight) {
+            return Err(malformed("OS/2 usWeightClass"));
+        }
+        Ok(Some(weight))
     }
 
     /// The number of glyphs (`maxp`), at least 1.
