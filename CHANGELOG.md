@@ -4,6 +4,10 @@ All notable changes to ALICE-Font will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
+
 ### 破壊的変更 (0.9.0)
 
 版: `alice-font` 0.8.0 → 0.9.0
