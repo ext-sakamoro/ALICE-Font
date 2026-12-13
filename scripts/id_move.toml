@@ -10,10 +10,12 @@ doc-features = ["std", "ffi", "serde"]
 [[id]]
 path = "alice_font::semantics::FONT_SEMANTICS_ID"
 previous = "alice_font::semantics::PREVIOUS_SEMANTICS_IDS"
-# the tests that reproduce a previous identifier's bits: each must pass, and fail once the old value is
-# taken out of the list (scripts/id_move_check.py runs both)
+# the tests that reproduce the bits of the value this move replaces (the base's value): each must pass, and
+# fail once that value is taken out of the list (scripts/id_move_check.py runs both). The test of the earlier
+# value 210bcb70 (old_stamped_forms_read_and_their_bodies_are_what_this_build_computes) still runs in the suite;
+# it is not listed here because it does not depend on 3c75cddd.
 previous-tests = [
-    "tests/previous_id_artifacts.rs::old_stamped_forms_read_and_their_bodies_are_what_this_build_computes",
+    "tests/previous_id_artifacts.rs::forms_stamped_before_the_textures_were_folded_still_read",
 ]
 
 [[id]]

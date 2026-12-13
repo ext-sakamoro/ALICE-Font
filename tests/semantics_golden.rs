@@ -11,7 +11,7 @@ use alice_font::font_dsl::dsl_lookup;
 use alice_font::game::{style_glyph, Color4, EffectStack, GameTextStyle, TextEffect};
 use alice_font::glyph::{GlyphGenerator, GlyphSdf};
 use alice_font::medial_axis::extract_medial_axis;
-use alice_font::outline::{pack_outline_for_shader, rasterize, OutlineGlyph};
+use alice_font::outline::{pack_outline_for_shader, pack_outline_string, rasterize, OutlineGlyph};
 use alice_font::shader::pack_glyph_for_shader;
 use alice_font::skeleton_shader::pack_skeleton_string;
 use alice_font::{MetaFontParams, PenModel};
@@ -204,6 +204,39 @@ fn skeleton_string_payload_std140() {
         "skeleton string payload std140",
         &out,
         "12bc9dac20827a3c9a86d1548d401f977ca844af2da73b3c73550d9a27770134",
+    );
+}
+
+/// Pin 10 — the outline textures of a two-glyph text, every byte the multi-outline shaders read: a header
+/// (the text's advance as f32, then the glyph count and the rows of the point, contour and glyph textures as
+/// u32), then the three textures row after row (points and glyphs f32, contours i32), all little-endian.
+#[test]
+fn multi_outline_textures() {
+    let payload = pack_outline_string("xx", |_| Some(star_over_box())).expect("the text packs");
+    let tex = payload.to_textures();
+    let mut out = Vec::new();
+    push_f32(&mut out, tex.total_advance());
+    for n in [
+        tex.glyph_count(),
+        tex.points_rows(),
+        tex.contours_rows(),
+        tex.glyphs_rows(),
+    ] {
+        out.extend_from_slice(&u32::try_from(n).expect("fits").to_le_bytes());
+    }
+    for &v in tex.points() {
+        push_f32(&mut out, v);
+    }
+    for &v in tex.contours() {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in tex.glyphs() {
+        push_f32(&mut out, v);
+    }
+    assert_golden(
+        "multi outline textures",
+        &out,
+        "a6bf184fc113abc44afefb758c88db0230fa52e0de212e621b6cd22ce10f2b7a",
     );
 }
 
