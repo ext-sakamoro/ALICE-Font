@@ -3,8 +3,9 @@
 //! `tests/data/previous-id/` holds what alice-font at 4b50232 wrote (the build whose identifier folded
 //! alice-det-math's whole identifier, `210bcb70…`). The files are that build's output, not made here: each
 //! carries the identifier computed under the old value, and its body is byte for byte what this build computes.
-//! The multi-outline form is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2), so its old
-//! file still reads under its own tag (v1) but is refused as the form this build writes.
+//! The multi-outline form is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2) and 0.10.0
+//! moved it again to three data textures (tag v3), so the files of v1 (4b50232) and v2 (d591d0e) still read under
+//! their own tags but are refused as the form this build writes.
 
 use alice_font::font_dsl::dsl_lookup;
 use alice_font::law_stamp::{read, StampError, StampedForm, HEADER_LEN};
@@ -160,23 +161,37 @@ fn an_old_json_envelope_opens() {
     );
 }
 
-/// the multi-outline file 4b50232 wrote (tag v1, 16 contours a glyph) reads under its own tag, its body is not
-/// what this build computes (the chunk layout moved to 24 contours a glyph), and it is refused as this build's
-/// form (tag v2)
+/// the multi-outline files 4b50232 wrote (tag v1, 16 contours a glyph) and d591d0e wrote (tag v2, 24 contours a
+/// glyph in 4-glyph chunks) read under their own tags, their bodies are not what this build computes (the outline
+/// moved to three data textures), and both are refused as this build's form (tag v3)
 #[test]
-fn the_old_multi_outline_form_is_refused_as_the_moved_layout() {
-    let file: &[u8] = include_bytes!("data/previous-id/multi-outline.bin");
-    let body = read(b"alice-font/std140/multi-outline/v1", file).expect("reads under its own tag");
+fn the_old_multi_outline_forms_are_refused_as_the_moved_layout() {
     let this = pack_outline_string("ab", |_ch| Some(star_over_box()))
         .expect("packs")
         .stamp_body();
-    assert_ne!(body, &this[..]);
-    assert_ne!(
-        <MultiOutlineGlyphPayload as StampedForm>::KIND,
-        b"alice-font/std140/multi-outline/v1"
-    );
-    assert!(matches!(
-        read(<MultiOutlineGlyphPayload as StampedForm>::KIND, file),
-        Err(StampError::SemanticsMismatch { .. })
-    ));
+    let kind = <MultiOutlineGlyphPayload as StampedForm>::KIND;
+    assert_eq!(kind, b"alice-font/textures/multi-outline/v3");
+    let files: [(&[u8], &[u8]); 2] = [
+        (
+            include_bytes!("data/previous-id/multi-outline.bin"),
+            b"alice-font/std140/multi-outline/v1",
+        ),
+        (
+            include_bytes!("data/previous-id/multi-outline-v2.bin"),
+            b"alice-font/std140/multi-outline/v2",
+        ),
+    ];
+    for (file, tag) in files {
+        let body = read(tag, file).expect("reads under its own tag");
+        assert_ne!(body, &this[..]);
+        assert_ne!(kind, tag);
+        assert!(matches!(
+            read(kind, file),
+            Err(StampError::SemanticsMismatch { .. })
+        ));
+    }
+    // the v2 file holds the old chunk framing: one chunk of 13,904 bytes for "ab"
+    let v2 = read(files[1].1, files[1].0).unwrap();
+    assert_eq!(&v2[..4], &1u32.to_be_bytes());
+    assert_eq!(&v2[4..12], &13_904u64.to_be_bytes());
 }

@@ -1,8 +1,8 @@
 #version 300 es
 // ALICE-Font: glyph outlines drawn on a deformable lattice (vertex shader)
 //
-// Pairs with analytical_lattice_outline.frag.glsl and reads the same MultiOutlineBlock as
-// analytical_multi_outline.vert.glsl. The geometry is not one quad per glyph but the triangles of
+// Pairs with analytical_lattice_outline.frag.glsl and reads the same outline textures as
+// analytical_multi_outline.vert.glsl (uOutlineGlyphs, highp: the vertex stage's sampler2D defaults to lowp). The geometry is not one quad per glyph but the triangles of
 // `outline::lattice::lattice_triangles` (one draw, no instancing). Every vertex carries all three
 // vertices of its triangle in the glyph's box coordinates (u across the advance, v up the em box,
 // both 0..1 at rest): deformed (D), at rest (R), and each one's outward direction on the lattice's
@@ -21,21 +21,15 @@
 precision highp float;
 precision highp int;
 
-const int MAX_GLYPHS = 4;
-const int MAX_POINTS_PER_GLYPH = 384;
-const int MAX_CONTOURS_PER_GLYPH = 24;
+const int OUTLINE_WIDTH = 2048;
 
-layout(std140) uniform MultiOutlineBlock {
-    vec4 uPoints[MAX_GLYPHS * MAX_POINTS_PER_GLYPH / 2];
-    vec4 uContourInfos[MAX_GLYPHS * MAX_CONTOURS_PER_GLYPH];
-    vec4 uGlyphMetas[MAX_GLYPHS];
-    vec4 uTextMeta;
-};
+uniform highp sampler2D uOutlineGlyphs; // RGBA32F: (advance, x_offset, first contour, contour count)
+uniform float uTotalAdvance;            // the text's advance, em
 
 uniform vec2 uCanvasSize; // pixel dimensions (W, H)
 uniform float uYPadding;  // em above and below the glyph box
 
-in vec4 aSlot;  // (glyph slot in the chunk 0..3, which of the triangle's vertices this one is 0..2, cell i, cell j)
+in vec4 aSlot;  // (glyph index in the text, which of the triangle's vertices this one is 0..2, cell i, cell j)
 in vec4 aD01;   // D0.xy, D1.xy
 in vec4 aD2R0;  // D2.xy, R0.xy
 in vec4 aR12;   // R1.xy, R2.xy
@@ -51,10 +45,10 @@ flat out vec2 vCell;
 void main() {
     int idx = int(aSlot.x + 0.5);
     int which = int(aSlot.y + 0.5);
-    vec4 meta = uGlyphMetas[idx];
+    vec4 meta = texelFetch(uOutlineGlyphs, ivec2(idx % OUTLINE_WIDTH, idx / OUTLINE_WIDTH), 0);
     float advance = meta.x;
-    float xOff = meta.z;
-    float totalAdv = uTextMeta.x;
+    float xOff = meta.y;
+    float totalAdv = uTotalAdvance;
     float glyphEmH = 1.0 + 2.0 * uYPadding;
     float canvasAspect = uCanvasSize.x / max(uCanvasSize.y, 1.0);
     float glyphAspect = totalAdv / glyphEmH;

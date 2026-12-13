@@ -25,16 +25,12 @@ precision highp float;
 // in 16 bits: the lattice spacing and cell origin below come from ints
 precision highp int;
 
-const int MAX_GLYPHS = 4;
-const int MAX_POINTS_PER_GLYPH = 384;
-const int MAX_CONTOURS_PER_GLYPH = 24;
+const int OUTLINE_WIDTH = 2048;
 
-layout(std140) uniform MultiOutlineBlock {
-    vec4 uPoints[MAX_GLYPHS * MAX_POINTS_PER_GLYPH / 2];
-    vec4 uContourInfos[MAX_GLYPHS * MAX_CONTOURS_PER_GLYPH];
-    vec4 uGlyphMetas[MAX_GLYPHS];
-    vec4 uTextMeta;
-};
+uniform highp sampler2D uOutlinePoints;
+uniform highp isampler2D uOutlineContours;
+uniform highp sampler2D uOutlineGlyphs;
+uniform float uTotalAdvance; // the text's advance, em
 
 uniform vec2 uCanvasSize; // the viewport's size, pixels
 uniform float uYPadding;  // em above and below the glyph box
@@ -48,7 +44,8 @@ flat in vec4 vD01;
 flat in vec4 vD2R0;
 flat in vec4 vR12;
 flat in vec2 vCell;
-uniform highp sampler2D uDisp; // RG32F: (n + 2) wide, 4 (n + 2) high, glyph slot s in rows s (n + 2)..
+uniform highp sampler2D uDisp; // RG32F: glyph g's (n + 2)^2 block at column (g % P)(n + 2), row (g / P)(n + 2)
+uniform int uLatticePerRow;      // P, blocks a row: computed on the CPU (outline::lattice::lattice_per_row)
 uniform int uLatticeN;           // nodes per side
 uniform int uLatticeK;           // cell subdivision
 
@@ -56,10 +53,14 @@ const int NEWTON_STEPS = 4;
 const float RESIDUAL_PX = 0.015625;
 out vec4 fragColor;
 
-// Packed vec4 から global index (0..1023) の point (vec2) を取得。
-vec2 getPointGlobal(int globalIdx) {
-    vec4 packed = uPoints[globalIdx / 2];
-    return ((globalIdx & 1) == 0) ? packed.xy : packed.zw;
+ivec2 texelOf(int i) {
+    return ivec2(i % OUTLINE_WIDTH, i / OUTLINE_WIDTH);
+}
+
+// point i of the text
+vec2 outlinePoint(int i) {
+    vec4 packed = texelFetch(uOutlinePoints, texelOf(i / 2), 0);
+    return ((i & 1) == 0) ? packed.xy : packed.zw;
 }
 
 float sdSegment(vec2 p, vec2 a, vec2 b) {
@@ -128,7 +129,7 @@ void cellPatch(vec2 nd[16], float s, float t, out vec2 d, out vec2 ds, out vec2 
 
 void main() {
     int glyphIdx = vGlyphIdx;
-    vec4 meta = uGlyphMetas[glyphIdx];
+    vec4 meta = texelFetch(uOutlineGlyphs, texelOf(glyphIdx), 0);
     // the glyph-box point of this pixel's centre, as the plain fragment shader computes it
     float w = uCanvasSize.x;
     float h = uCanvasSize.y;
@@ -136,7 +137,7 @@ void main() {
     float nx = at.x / w * 2.0 - 1.0;
     float ny = 1.0 - (h - at.y) / h * 2.0;
     float emH = 1.0 + 2.0 * uYPadding;
-    float totalAdv = uTextMeta.x;
+    float totalAdv = uTotalAdvance;
     float canvasAspect = w / max(h, 1.0);
     float glyphAspect = totalAdv / emH;
     float sX = 1.0;
@@ -149,7 +150,7 @@ void main() {
     float v0 = (ny / sY + 1.0) * 0.5;
     float xEm = (nx / sX + 1.0) * 0.5 * totalAdv;
     float advance = meta.x;
-    float u0 = (xEm - meta.z) / advance;
+    float u0 = (xEm - meta.y) / advance;
     vec2 q = vec2(u0, v0);
     vec2 d0 = vD01.xy;
     vec2 d1 = vD01.zw;
@@ -169,10 +170,12 @@ void main() {
     int cj = int(vCell.y + 0.5);
     float hh = 1.0 / float(uLatticeN - 1);
     vec2 o = vec2(float(ci) * hh, float(cj) * hh);
+    int side = uLatticeN + 2;
+    ivec2 block = ivec2((glyphIdx % uLatticePerRow) * side, (glyphIdx / uLatticePerRow) * side);
     vec2 nd[16];
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
-            nd[y * 4 + x] = texelFetch(uDisp, ivec2(ci + x, glyphIdx * (uLatticeN + 2) + cj + y), 0).xy;
+            nd[y * 4 + x] = texelFetch(uDisp, block + ivec2(ci + x, cj + y), 0).xy;
         }
     }
     vec2 d;
@@ -211,34 +214,24 @@ void main() {
         discard;
     }
     vec2 p = vec2(u, v * emH - uYPadding);
-    int contourCount = int(meta.y);
-
-    // 該当 glyph の point base offset (flat array 内)
-    int pointBase = glyphIdx * MAX_POINTS_PER_GLYPH;
-    // 該当 glyph の contour info base
-    int contourBase = glyphIdx * MAX_CONTOURS_PER_GLYPH;
+    int firstContour = int(meta.z);
+    int contourCount = int(meta.w);
 
     int wn = 0;
     float minDist = 1e10;
 
-    for (int c = 0; c < MAX_CONTOURS_PER_GLYPH; c++) {
-        if (c >= contourCount) {
-            break;
-        }
-        vec4 info = uContourInfos[contourBase + c];
-        int localStart = int(info.x); // glyph 内 point index
-        int count = int(info.y);
+    for (int c = 0; c < contourCount; c++) {
+        ivec2 info = texelFetch(uOutlineContours, texelOf(firstContour + c), 0).xy;
+        int start = info.x;
+        int count = info.y;
         if (count < 3) {
             continue;
         }
 
-        vec2 first = getPointGlobal(pointBase + localStart);
+        vec2 first = outlinePoint(start);
         vec2 prev = first;
-        for (int i = 1; i < MAX_POINTS_PER_GLYPH; i++) {
-            if (i >= count) {
-                break;
-            }
-            vec2 curr = getPointGlobal(pointBase + localStart + i);
+        for (int i = 1; i < count; i++) {
+            vec2 curr = outlinePoint(start + i);
             if (prev.y <= p.y) {
                 if (curr.y > p.y && cross2d(curr - prev, p - prev) > 0.0) {
                     wn++;

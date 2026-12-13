@@ -2,9 +2,10 @@
 //!
 //! A glyph's box (u across its advance, v up the em box, both `0..1`) carries an `n x n` lattice of
 //! nodes; the caller moves the nodes ([`rest_lattice`] gives them at rest) and the glyph is drawn
-//! deformed with them. The outline is still the bezier outline evaluated per pixel (no texture)
-//! ([`LATTICE_OUTLINE_VERT_GLSL`] / [`LATTICE_OUTLINE_FRAG_GLSL`], same uniform block as
-//! [`super::MULTI_OUTLINE_VERT_GLSL`]; [`GlyphLattice::rest_point`] is the per-pixel computation on the CPU).
+//! deformed with them. The outline is still the polygon outline evaluated per pixel (no raster texture)
+//! ([`LATTICE_OUTLINE_VERT_GLSL`] / [`LATTICE_OUTLINE_FRAG_GLSL`], reading the same outline textures as
+//! [`super::MULTI_OUTLINE_VERT_GLSL`] and the displacements of [`lattice_displacements`];
+//! [`GlyphLattice::rest_point`] is the per-pixel computation on the CPU).
 //!
 //! The map: the deformation is the Catmull-Rom (bicubic, through the nodes) interpolation of the nodes'
 //! displacements from rest, `x = r + disp(r)`; past the lattice's border a ghost node continues the
@@ -62,21 +63,25 @@ use alloc::vec::Vec;
 use core::fmt;
 
 /// The vertex shader (GLSL ES 3.00, WebGL2) of the lattice draw: one non-instanced draw of the vertices
-/// [`lattice_vertices`] writes, with the uniform block of [`super::MultiOutlineGlyphPayload::to_std140_ubo_chunks`]
+/// [`lattice_vertices`] writes for every glyph of the text, reading the outline textures of
+/// [`super::MultiOutlineGlyphPayload::to_textures`]
 ///
-/// Attributes: `aSlot` (glyph slot in the chunk, which vertex of its triangle), `aD01`, `aD2R0`, `aR12`,
-/// `aO01`, `aO2` (the triangle's deformed and rest vertices and their outward directions, see
-/// [`LATTICE_VERTEX_FLOATS`]); uniforms `uCanvasSize` and `uYPadding` as for the plain vertex shader
+/// Attributes: `aSlot` (the glyph's index in the text, which vertex of its triangle, the cell), `aD01`,
+/// `aD2R0`, `aR12`, `aO01`, `aO2` (the triangle's deformed and rest vertices and their outward directions,
+/// see [`LATTICE_VERTEX_FLOATS`]); uniforms `uOutlineGlyphs`, `uTotalAdvance`, `uCanvasSize` and
+/// `uYPadding` as for the plain vertex shader
 pub const LATTICE_OUTLINE_VERT_GLSL: &str =
     include_str!("../../shaders/analytical_lattice_outline.vert.glsl");
 
 /// The fragment shader (GLSL ES 3.00, WebGL2) paired with [`LATTICE_OUTLINE_VERT_GLSL`]: the pixel's
 /// glyph-box point as the plain fragment shader computes it, moved by the deformation back to the rest
-/// glyph, then the plain shader's evaluation (same uniforms as [`super::MULTI_OUTLINE_FRAG_GLSL`])
+/// glyph, then the plain shader's evaluation (same uniforms as [`super::MULTI_OUTLINE_FRAG_GLSL`]); the
+/// displacements are read from `uDisp` ([`lattice_displacements`]) with `uLatticeN`, `uLatticeK` and
+/// `uLatticePerRow` ([`LatticeDisplacements::per_row`])
 pub const LATTICE_OUTLINE_FRAG_GLSL: &str =
     include_str!("../../shaders/analytical_lattice_outline.frag.glsl");
 
-/// Floats per vertex written by [`lattice_vertices`], in order: glyph slot, which vertex of the triangle
+/// Floats per vertex written by [`lattice_vertices`], in order: the glyph's index in the text, which vertex of the triangle
 /// (0..2), the cell `i, j`, `D0 D1 D2` (deformed vertices), `R0 R1 R2` (rest vertices), `O0 O1 O2`
 /// (outward directions), each point two floats `(u, v)`
 pub const LATTICE_VERTEX_FLOATS: usize = 22;
@@ -108,8 +113,32 @@ pub enum LatticeError {
     PositionCount { expected: usize, got: usize },
     /// A node position is not finite
     NonFinite { node: usize },
-    /// The glyph slot is not in `0..4`
-    Slot(usize),
+    /// The glyph index is not below the text's glyph count
+    Slot {
+        /// the index given
+        glyph: usize,
+        /// the text's glyphs
+        glyphs: usize,
+    },
+    /// The glyphs' lattices have different numbers of nodes per side (one `uLatticeN` serves the draw)
+    MixedNodesPerSide {
+        /// the first glyph's
+        first: usize,
+        /// the glyph that differs
+        glyph: usize,
+        /// its nodes per side
+        n: usize,
+    },
+    /// The text's displacement blocks do not fit in one texture: `per_row` blocks a row of
+    /// [`super::OUTLINE_TEXTURE_WIDTH`] texels and as many rows, `max = per_row^2` glyphs (nothing is cut)
+    TextureFull {
+        /// blocks a row ([`lattice_per_row`])
+        per_row: usize,
+        /// glyphs the texture holds
+        max: usize,
+        /// glyphs of the text
+        needed: usize,
+    },
 }
 
 impl fmt::Display for LatticeError {
@@ -127,7 +156,21 @@ impl fmt::Display for LatticeError {
                 write!(f, "{got} node positions ({expected} expected)")
             }
             Self::NonFinite { node } => write!(f, "node {node} is not finite"),
-            Self::Slot(s) => write!(f, "glyph slot {s} (0..4 expected)"),
+            Self::Slot { glyph, glyphs } => {
+                write!(f, "glyph {glyph} of a text of {glyphs} glyphs")
+            }
+            Self::MixedNodesPerSide { first, glyph, n } => write!(
+                f,
+                "glyph {glyph} has {n} nodes per side, the first glyph {first}"
+            ),
+            Self::TextureFull {
+                per_row,
+                max,
+                needed,
+            } => write!(
+                f,
+                "{needed} glyphs, the displacement texture holds {max} ({per_row} blocks a row)"
+            ),
         }
     }
 }
@@ -553,23 +596,29 @@ pub fn lattice_triangles(
     Ok(GlyphLattice::new(n, k, positions)?.triangles)
 }
 
-/// Append the vertices of `triangles` for the glyph in `slot` of its chunk to `out`
-/// ([`LATTICE_VERTEX_FLOATS`] floats per vertex, three vertices per triangle)
+/// Append the vertices of `triangles` for glyph `glyph` of a text of `glyphs` glyphs to `out`
+/// ([`LATTICE_VERTEX_FLOATS`] floats per vertex, three vertices per triangle); the index is the glyph's
+/// in the text, the same the outline textures and [`lattice_displacements`] use
 ///
 /// # Errors
-/// [`LatticeError::Slot`] when `slot` is not in `0..4`
+/// [`LatticeError::Slot`] when `glyph` is not below `glyphs` (nothing is written)
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a text holds at most OUTLINE_TEXTURE_MAX_GLYPHS = 2^22 glyphs, exact in f32"
+)]
 pub fn lattice_vertices(
-    slot: usize,
+    glyph: usize,
+    glyphs: usize,
     triangles: &[LatticeTriangle],
     out: &mut Vec<f32>,
 ) -> Result<(), LatticeError> {
-    if slot >= super::MULTI_OUTLINE_MAX_GLYPHS {
-        return Err(LatticeError::Slot(slot));
+    if glyph >= glyphs {
+        return Err(LatticeError::Slot { glyph, glyphs });
     }
     out.reserve(triangles.len() * 3 * LATTICE_VERTEX_FLOATS);
     for t in triangles {
         for which in 0..3 {
-            out.push(slot as f32);
+            out.push(glyph as f32);
             out.push(which as f32);
             out.push(f32::from(t.cell[0]));
             out.push(f32::from(t.cell[1]));
@@ -581,10 +630,117 @@ pub fn lattice_vertices(
     Ok(())
 }
 
+/// Displacement blocks of `(n + 2)` texels a side in one row of [`super::OUTLINE_TEXTURE_WIDTH`] texels:
+/// `floor(2048 / (n + 2))`, computed here only and passed to the shader as `uLatticePerRow`
+#[must_use]
+pub fn lattice_per_row(n: usize) -> usize {
+    super::OUTLINE_TEXTURE_WIDTH / (n + 2)
+}
+
+/// The displacements of a text's lattices in one RG32F texture (`uDisp`): glyph `g`'s padded
+/// `(n + 2) x (n + 2)` displacements ([`GlyphLattice::padded_displacements`]) in the block at column
+/// `(g % P)(n + 2)`, row `(g / P)(n + 2)`, `P` = [`Self::per_row`] (`uLatticePerRow`)
+#[derive(Debug, Clone, PartialEq)]
+pub struct LatticeDisplacements {
+    texels: Vec<f32>,
+    width: usize,
+    height: usize,
+    per_row: usize,
+    n: usize,
+}
+
+impl LatticeDisplacements {
+    /// RG32F texels, `width x height`, rows from texel row 0
+    #[must_use]
+    pub fn texels(&self) -> &[f32] {
+        &self.texels
+    }
+
+    /// Texels a row
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Rows
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Blocks a row (`uLatticePerRow`)
+    #[must_use]
+    pub fn per_row(&self) -> usize {
+        self.per_row
+    }
+
+    /// Nodes per side of every lattice (`uLatticeN`)
+    #[must_use]
+    pub fn nodes_per_side(&self) -> usize {
+        self.n
+    }
+}
+
+/// The displacement texture of a text: one lattice per glyph, in text order (see [`LatticeDisplacements`])
+///
+/// The texture holds at most `P^2` glyphs, `P = lattice_per_row(n)` (41,616 at `n = 8`); a text is drawn
+/// whole only when it fits here and in the outline textures, so its limit is
+/// `min(OUTLINE_TEXTURE_MAX_GLYPHS, P^2)`
+///
+/// # Errors
+/// [`LatticeError::MixedNodesPerSide`] when the lattices differ in `n`, [`LatticeError::TextureFull`] past
+/// `P^2` glyphs (nothing is written), [`LatticeError::PositionCount`] when there is no lattice
+pub fn lattice_displacements(
+    lattices: &[GlyphLattice],
+) -> Result<LatticeDisplacements, LatticeError> {
+    let Some(first) = lattices.first() else {
+        return Err(LatticeError::PositionCount {
+            expected: 1,
+            got: 0,
+        });
+    };
+    let n = first.n;
+    if let Some((glyph, l)) = lattices.iter().enumerate().find(|(_, l)| l.n != n) {
+        return Err(LatticeError::MixedNodesPerSide {
+            first: n,
+            glyph,
+            n: l.n,
+        });
+    }
+    let side = n + 2;
+    let per_row = lattice_per_row(n);
+    let max = per_row * per_row;
+    if lattices.len() > max {
+        return Err(LatticeError::TextureFull {
+            per_row,
+            max,
+            needed: lattices.len(),
+        });
+    }
+    let width = per_row.min(lattices.len()) * side;
+    let height = lattices.len().div_ceil(per_row) * side;
+    let mut texels = vec![0f32; width * height * 2];
+    for (g, l) in lattices.iter().enumerate() {
+        let (bx, by) = ((g % per_row) * side, (g / per_row) * side);
+        for (i, d) in l.padded_displacements().iter().enumerate() {
+            let at = ((by + i / side) * width + bx + i % side) * 2;
+            texels[at] = d[0];
+            texels[at + 1] = d[1];
+        }
+    }
+    Ok(LatticeDisplacements {
+        texels,
+        width,
+        height,
+        per_row,
+        n,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::outline::{MULTI_OUTLINE_FRAG_GLSL, MULTI_OUTLINE_VERT_GLSL};
+    use crate::outline::MULTI_OUTLINE_FRAG_GLSL;
     use alloc::vec;
 
     fn area(t: &[[f32; 2]; 3]) -> f64 {
@@ -799,10 +955,16 @@ mod tests {
         let tris = lattice_triangles(3, 1, &r3).unwrap();
         let mut out = Vec::new();
         assert_eq!(
-            lattice_vertices(4, &tris, &mut out),
-            Err(LatticeError::Slot(4))
+            lattice_vertices(4, 4, &tris, &mut out),
+            Err(LatticeError::Slot {
+                glyph: 4,
+                glyphs: 4
+            })
         );
-        assert!(out.is_empty(), "a refused slot writes nothing");
+        assert!(out.is_empty(), "a refused glyph writes nothing");
+        // past the old 4-glyph chunk: any index below the text's glyph count is written as itself
+        lattice_vertices(5000, 6000, &tris, &mut out).unwrap();
+        assert_eq!(out[0], 5000.0);
     }
 
     // oracle: the vertex layout of LATTICE_VERTEX_FLOATS, written out by hand for one triangle
@@ -815,7 +977,7 @@ mod tests {
             cell: [3, 5],
         };
         let mut out = vec![99.0];
-        lattice_vertices(2, &[t], &mut out).unwrap();
+        lattice_vertices(2, 3, &[t], &mut out).unwrap();
         assert_eq!(out.len(), 1 + 3 * LATTICE_VERTEX_FLOATS);
         let body = [
             1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, -1.0, 0.0, 1.0, 1.0,
@@ -824,7 +986,7 @@ mod tests {
         for which in 0..3 {
             let v =
                 &out[1 + which * LATTICE_VERTEX_FLOATS..1 + (which + 1) * LATTICE_VERTEX_FLOATS];
-            assert_eq!(v[0], 2.0, "slot");
+            assert_eq!(v[0], 2.0, "glyph index");
             assert_eq!(v[1], which as f32, "which vertex");
             assert_eq!((v[2], v[3]), (3.0, 5.0), "cell");
             assert_eq!(&v[4..], &body[..]);
@@ -947,7 +1109,7 @@ mod tests {
     fn the_lattice_shader_evaluates_the_outline_with_the_plain_shaders_text() {
         let tail = |src: &str| -> alloc::string::String {
             let at = src
-                .find("    int contourCount = int(meta.y);")
+                .find("    int firstContour = int(meta.z);")
                 .expect("evaluation start");
             let end = "    fragColor = mix(uBgColor, uFgColor, coverage);\n";
             let to = src.find(end).expect("evaluation end") + end.len();
@@ -977,31 +1139,22 @@ mod tests {
         assert!(LATTICE_OUTLINE_FRAG_GLSL.contains("const float RESIDUAL_PX = 0.015625;"));
         // the loop's trip count is the literal, not data
         assert!(LATTICE_OUTLINE_FRAG_GLSL.contains("for (int it = 0; it < NEWTON_STEPS; it++)"));
-        for src in [LATTICE_OUTLINE_VERT_GLSL, LATTICE_OUTLINE_FRAG_GLSL] {
-            assert!(src.starts_with("#version 300 es"));
-            assert!(src.contains("layout(std140) uniform MultiOutlineBlock"));
-        }
-        // the block is declared exactly as the plain shaders declare it
-        let block = |src: &str| -> alloc::string::String {
-            let s = src
-                .find("layout(std140) uniform MultiOutlineBlock")
-                .unwrap();
-            let e = s + src[s..].find("};").unwrap();
-            src[s..e]
-                .lines()
-                .map(|l| l.split("//").next().unwrap().trim())
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
+        // the outline is read through the plain shaders' texel addressing, byte for byte
+        let helper = |src: &str| -> alloc::string::String {
+            let at = src.find("ivec2 texelOf(int i) {").expect("texelOf");
+            let to = at + src[at..].find("float sdSegment(").expect("sdSegment");
+            src[at..to].into()
         };
         assert_eq!(
-            block(LATTICE_OUTLINE_VERT_GLSL),
-            block(MULTI_OUTLINE_VERT_GLSL)
+            helper(LATTICE_OUTLINE_FRAG_GLSL),
+            helper(MULTI_OUTLINE_FRAG_GLSL)
         );
-        assert_eq!(
-            block(LATTICE_OUTLINE_FRAG_GLSL),
-            block(MULTI_OUTLINE_FRAG_GLSL)
-        );
+        // the displacement block of glyph g is found with the CPU's blocks a row, not recomputed
+        assert!(LATTICE_OUTLINE_FRAG_GLSL.contains("uniform int uLatticePerRow;"));
+        assert!(LATTICE_OUTLINE_FRAG_GLSL.contains(
+            "ivec2 block = ivec2((glyphIdx % uLatticePerRow) * side, (glyphIdx / uLatticePerRow) * side);"
+        ));
+        assert!(LATTICE_OUTLINE_VERT_GLSL.contains("vec4 meta = texelFetch(uOutlineGlyphs"));
         assert!(LATTICE_OUTLINE_VERT_GLSL.contains("in vec4 aSlot;"));
         for attr in ["aSlot", "aD01", "aD2R0", "aR12", "aO01", "aO2"] {
             assert!(
@@ -1009,6 +1162,87 @@ mod tests {
                 "{attr}"
             );
         }
+    }
+
+    /// a lattice of `n` nodes a side whose node 0 is moved by `d` (so every glyph's block differs)
+    fn moved(n: usize, d: f32) -> GlyphLattice {
+        let mut p = rest_lattice(n).unwrap();
+        p[0][0] += d;
+        GlyphLattice::new(n, 1, &p).unwrap()
+    }
+
+    /// oracle: the stated block layout, with the blocks a row written out (`floor(2048 / 66) = 31` for
+    /// `n = 64`): glyph g's padded displacements at column `(g % 31) 66`, row `(g / 31) 66`. 2048 is not a
+    /// multiple of 66, so a packer that used `2048 / 66` rounded up, or `width / side` of a narrower texture,
+    /// would put glyph 31 elsewhere: 33 glyphs make two block rows and glyphs 30, 31, 32 are checked on
+    /// both sides of the wrap
+    #[test]
+    fn displacement_blocks_wrap_to_a_second_row_where_the_layout_says() {
+        let n = 64;
+        let side = n + 2;
+        assert_ne!(
+            2048 % side,
+            0,
+            "the tooth needs a row that does not divide evenly"
+        );
+        let per_row = 31;
+        assert_eq!(lattice_per_row(n), per_row);
+        #[allow(clippy::cast_precision_loss)]
+        let lattices: Vec<GlyphLattice> =
+            (0..33).map(|g| moved(n, 0.001 * (g + 1) as f32)).collect();
+        let tex = lattice_displacements(&lattices).unwrap();
+        assert_eq!(tex.per_row(), per_row);
+        assert_eq!(tex.nodes_per_side(), n);
+        assert_eq!((tex.width(), tex.height()), (per_row * side, 2 * side));
+        assert_eq!(tex.texels().len(), per_row * side * 2 * side * 2);
+        let mut compared = 0;
+        for g in [0usize, 30, 31, 32] {
+            let (bx, by) = ((g % per_row) * side, (g / per_row) * side);
+            for (i, d) in lattices[g].padded_displacements().iter().enumerate() {
+                let at = ((by + i / side) * tex.width() + bx + i % side) * 2;
+                assert_eq!(&tex.texels()[at..at + 2], d, "glyph {g} node {i}");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 4 * side * side);
+        // glyph 31 sits in the second block row
+        assert_ne!(
+            lattices[31].padded_displacements(),
+            lattices[0].padded_displacements()
+        );
+    }
+
+    /// the texture holds `P^2` glyphs and refuses one more by name (nothing is cut); lattices of different
+    /// `n` are refused (one `uLatticeN` serves the draw); no lattice is refused
+    #[test]
+    fn a_text_past_the_displacement_texture_is_refused_by_name() {
+        let n = 64;
+        let per_row = 31;
+        let one = moved(n, 0.0);
+        let full = vec![one.clone(); per_row * per_row];
+        assert_eq!(
+            lattice_displacements(&full).map(|t| t.height()),
+            Ok(per_row * (n + 2))
+        );
+        let mut over = full;
+        over.push(one.clone());
+        assert_eq!(
+            lattice_displacements(&over).map(|_| ()),
+            Err(LatticeError::TextureFull {
+                per_row,
+                max: per_row * per_row,
+                needed: per_row * per_row + 1,
+            })
+        );
+        assert_eq!(
+            lattice_displacements(&[one, moved(8, 0.0)]).map(|_| ()),
+            Err(LatticeError::MixedNodesPerSide {
+                first: 64,
+                glyph: 1,
+                n: 8
+            })
+        );
+        assert!(lattice_displacements(&[]).is_err());
     }
 
     const PX: [f32; 2] = [0.01, 0.01];

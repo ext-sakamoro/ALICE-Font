@@ -17,23 +17,20 @@
 </style>
 </head>
 <body>
-<h1>ALICE-Font S6.3.3 v0.6.4 — instanced multi-outline text PoC (aspect-fit + descender pad)</h1>
+<h1>ALICE-Font 0.10.0 — instanced multi-outline text PoC (outline in data textures)</h1>
 <div class="meta">
   text = <strong>{{TEXT}}</strong>
   · glyphs = <code>{{GLYPH_COUNT}}</code>
-  · chunks = <code>{{CHUNK_COUNT}}</code>
-  · draw calls = <code>{{CHUNK_COUNT}}</code> (前 {{GLYPH_COUNT}} → 現 {{CHUNK_COUNT}})
-  · UBO total = <code>{{UBO_TOTAL_BYTES}}B ({{MULTI_UBO_SIZE}} × {{CHUNK_COUNT}})</code>
-  · texture upload = <code>0 byte</code>
+  · draw calls = <code>1</code>
+  · outline data = <code>{{TEXTURE_BYTES}} byte</code> (texture 3 枚、幅 {{OUTLINE_WIDTH}})
 </div>
 <canvas id="text" width="{{CANVAS_W}}" height="{{CANVAS_H}}"></canvas>
 <div class="footer">
-  Instanced outline text rendering: 1 chunk = 1 drawArraysInstanced call、
-  per-instance NDC は vertex shader が gl_InstanceID で uGlyphMetas[i] を参照。<br />
-  Fragment shader は flat uPoints[glyphIdx * 384 + i] winding number test で
-  per-pixel inside/outside 判定。<br />
-  synthetic outline (3 rectangles for 三 等)、実 BIZ UDPGothic は outline provider (L1) 経由。<br />
-  ALICE-Font v0.6.4 · S6.3.3 (multi-outline instanced、384 pt × 4 glyph、aspect-fit + descender pad)
+  Instanced outline text rendering: 1 text = 1 drawArraysInstanced call、
+  vertex shader が gl_InstanceID で uOutlineGlyphs の texel を参照<br />
+  Fragment shader は uOutlinePoints / uOutlineContours を texelFetch で読み winding number で判定
+  (字ごとの点数・輪郭数の上限なし)<br />
+  synthetic outline (三 等、◎ は 800 点)、実 font は outline provider 経由
 </div>
 
 <script id="vert-shader" type="x-shader/x-vertex">
@@ -45,9 +42,11 @@
 
 <script>
 "use strict";
-const UBO_CHUNKS = {{UBO_CHUNKS_JSON}};
-const INSTANCE_COUNTS = {{INSTANCE_COUNTS_JSON}};
-const MULTI_UBO_SIZE = {{MULTI_UBO_SIZE}};
+const POINTS = new Float32Array({{POINTS_JSON}});
+const CONTOURS = new Int32Array({{CONTOURS_JSON}});
+const GLYPHS = new Float32Array({{GLYPHS_JSON}});
+const W = {{OUTLINE_WIDTH}};
+const ROWS = { points: {{POINTS_ROWS}}, contours: {{CONTOURS_ROWS}}, glyphs: {{GLYPHS_ROWS}} };
 
 const canvas = document.getElementById("text");
 const gl = canvas.getContext("webgl2");
@@ -88,29 +87,32 @@ gl.uniform1f(gl.getUniformLocation(prog, "uAntiAlias"), 0.004);
 gl.uniform2f(gl.getUniformLocation(prog, "uCanvasSize"), canvas.width, canvas.height);
 gl.uniform1f(gl.getUniformLocation(prog, "uYPadding"), {{Y_PAD_EM}});
 
-const BINDING = 0;
-const blockIdx = gl.getUniformBlockIndex(prog, "MultiOutlineBlock");
-if (blockIdx === gl.INVALID_INDEX) throw new Error("MultiOutlineBlock not found");
-gl.uniformBlockBinding(prog, blockIdx, BINDING);
-
-const ubo = gl.createBuffer();
-gl.bindBuffer(gl.UNIFORM_BUFFER, ubo);
-gl.bufferData(gl.UNIFORM_BUFFER, MULTI_UBO_SIZE, gl.STREAM_DRAW);
-gl.bindBufferBase(gl.UNIFORM_BUFFER, BINDING, ubo);
+// the outline textures: texelFetch only (NEAREST, no mipmaps), unit 0 points, 1 contours, 2 glyphs
+function texture(unit, name, internal, format, type, data, rows) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+                        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
+    gl.texParameteri(gl.TEXTURE_2D, p, v);
+  }
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, W, rows, 0, format, type, data);
+  gl.uniform1i(gl.getUniformLocation(prog, name), unit);
+}
+texture(0, "uOutlinePoints", gl.RGBA32F, gl.RGBA, gl.FLOAT, POINTS, ROWS.points);
+texture(1, "uOutlineContours", gl.RG32I, gl.RG_INTEGER, gl.INT, CONTOURS, ROWS.contours);
+texture(2, "uOutlineGlyphs", gl.RGBA32F, gl.RGBA, gl.FLOAT, GLYPHS, ROWS.glyphs);
+gl.uniform1f(gl.getUniformLocation(prog, "uTotalAdvance"), {{TOTAL_ADVANCE_F32}});
 
 gl.viewport(0, 0, canvas.width, canvas.height);
 gl.clearColor(0.059, 0.090, 0.165, 1.0);
 gl.clear(gl.COLOR_BUFFER_BIT);
 gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-for (let ci = 0; ci < UBO_CHUNKS.length; ci++) {
-  const bytes = new Uint8Array(UBO_CHUNKS[ci]);
-  console.assert(bytes.length === MULTI_UBO_SIZE, "chunk must be " + MULTI_UBO_SIZE + "B");
-  gl.bindBuffer(gl.UNIFORM_BUFFER, ubo);
-  gl.bufferSubData(gl.UNIFORM_BUFFER, 0, bytes);
-  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, INSTANCE_COUNTS[ci]);
-}
-console.info("multi-outline text rendered:", {{GLYPH_COUNT}}, "glyphs in", UBO_CHUNKS.length, "draw call(s)");
+gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, {{GLYPH_COUNT}});
+const err = gl.getError();
+console.info("multi-outline text rendered:", {{GLYPH_COUNT}}, "glyphs in 1 draw call, gl error", err);
 </script>
 </body>
 </html>
