@@ -18,13 +18,19 @@ const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: f
 function fail(msg) { console.error("parity: " + msg); throw new Error(msg); }
 if (!gl) fail("no webgl2");
 // `?mutant=` draws a deliberately wrong addressing, which the comparison must refuse (run.mjs requires FAIL):
-// `per-row+1` / `per-row-1` pass a wrong uLatticePerRow, `row` drops the row term of the block address
+// `per-row+1` / `per-row-1` pass a wrong uLatticePerRow, `row` drops the row term of the block address,
+// `contour-block` takes a glyph's first contour as glyphIdx x 24 (the per-glyph block the shaders had before)
 const MUTANT = new URLSearchParams(location.search).get("mutant") || "";
-const MUTANTS = ["", "per-row+1", "per-row-1", "row"];
+const MUTANTS = ["", "per-row+1", "per-row-1", "row", "contour-block"];
 if (!MUTANTS.includes(MUTANT)) fail(`unknown mutant ${MUTANT}`);
 const ROW_TERM = "(glyphIdx / uLatticePerRow) * side";
+const FIRST_CONTOUR = "int firstContour = int(meta.z);";
 function fragSource() {
   const src = document.getElementById("frag-shader").textContent.trim();
+  if (MUTANT === "contour-block") {
+    if (src.split(FIRST_CONTOUR).length !== 2) fail("the first contour line is not in the shader once");
+    return src.replace(FIRST_CONTOUR, "int firstContour = glyphIdx * 24;");
+  }
   if (MUTANT !== "row") return src;
   if (src.split(ROW_TERM).length !== 2) fail("the row term to drop is not in the shader once");
   return src.replace(ROW_TERM, "0");

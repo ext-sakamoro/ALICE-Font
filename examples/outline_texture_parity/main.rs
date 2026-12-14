@@ -5,7 +5,7 @@
 //! ```
 //!
 //! Writes a page that draws a text whose outline spans several texture rows (6 grid glyphs of 400 contours and a
-//! ring of 800 points: 11,200 points in 3 rows of `uOutlinePoints`, 2,402 contours in 2 rows of
+//! ring of 800 points: 10,400 points in 3 rows of `uOutlinePoints`, 2,402 contours in 2 rows of
 //! `uOutlineContours`, the ring's first contour past 2,048 and its first point past 4,096) with
 //! [`MULTI_OUTLINE_VERT_GLSL`] / [`MULTI_OUTLINE_FRAG_GLSL`], reads the pixels back and compares each with the
 //! coverage the CPU computes from the same textures ([`texture_reference::signed_distance`]) at the same pixel

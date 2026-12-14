@@ -21,7 +21,8 @@
 //!
 //! `run.mjs` loads the page in headless Chromium (ANGLE's back end of choice) once as written, which must
 //! PASS, and once per mutant the page carries (`?mutant=per-row+1`, `per-row-1`: a wrong `uLatticePerRow`;
-//! `row`: the row term of the block address dropped from the shader), each of which must FAIL; a missing
+//! `row`: the row term of the block address dropped from the shader; `contour-block`: a glyph's first contour
+//! taken as `glyphIdx x 24`, the per-glyph block the shaders had before), each of which must FAIL; a missing
 //! `parity:` line or an error fails the run, and `--hardware` refuses a software renderer.
 //!
 //! The bound `B` is derived for each scene from its own parameters ([`ByteBound::derive`]: the line's total

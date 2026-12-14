@@ -3,7 +3,8 @@
 //   node examples/lattice_texture_parity/run.mjs <page.html> [swiftshader|vulkan|gl-egl] [--hardware]
 //
 // The page is loaded once as written, which must log `parity: … PASS`, then once per mutant (`?mutant=per-row+1`,
-// `per-row-1`, `row`: a wrong uLatticePerRow, and the row term of the block address dropped), each of which must
+// `per-row-1`, `row`, `contour-block`: a wrong uLatticePerRow, the row term of the block address dropped, and a
+// glyph's first contour taken as glyphIdx x 24, the old per-glyph block), each of which must
 // log `parity: mutant …, … FAIL`. A page that logs no `parity:` line, an error, or a result other than the one
 // required fails the run (exit 1). `--hardware` also fails the run when the renderer is a software one
 // (SwiftShader, llvmpipe), so a GPU run cannot pass on a fallback. The back end is ANGLE's (`--use-angle=`),
@@ -38,6 +39,7 @@ const runs = [
   ["per-row+1", "FAIL"],
   ["per-row-1", "FAIL"],
   ["row", "FAIL"],
+  ["contour-block", "FAIL"],
 ];
 const browser = await chromium.launch({ args: flags });
 let bad = 0;
