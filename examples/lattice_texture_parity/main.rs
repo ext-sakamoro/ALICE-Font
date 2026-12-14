@@ -35,6 +35,8 @@
 //! 37 levels, about 14 % of the range, so that scene proves the addressing of the blocks (a misread block
 //! moves pixels by up to 255 levels) and not the values; the value parity rests on `n = 64` (a 33-em line,
 //! 48 px/em), whose bound is 4 levels.
+//! Measured at `n = 4` on a data-centre GPU (ANGLE Vulkan and GL-EGL): 11 pixels differ by 2 levels, about 5 % of the
+//! derived 37; this is the f32 rounding the bound allows, not a defect (the scene proves addressing, not values).
 //!
 //! Before writing the page the generator renders the CPU side again with each glyph reading another glyph's
 //! block (the next block, the previous one, a row dropped, and the blocks `uLatticePerRow = P - 1` and
