@@ -223,7 +223,7 @@ fn pentagon() -> OutlineGlyph {
     }
 }
 
-/// The text of pin 10: `xy` 241 times, 4,097 points, so the point texture wraps to a second row
+/// The text of pin 10: `xy` 241 times, 241 × (14 + 5) = 4,579 points, so the point texture wraps to a second row
 const MULTI_OUTLINE_PAIRS: usize = 241;
 
 /// Every byte the multi-outline shaders read for pin 10's text, with `x` and `y` drawn by `lookup`: a header
