@@ -2,7 +2,7 @@
 //! against the CPU drawing of the same lattices
 //!
 //! ```sh
-//! cargo run --release --example lattice_texture_parity --features serde -- parity.html [n] [px]
+//! cargo run --release --example lattice_texture_parity --features serde -- parity.html [n] [px] [probe|floor]
 //! ```
 //!
 //! Writes a page that draws `P + 2` glyphs, `P` = [`lattice_per_row`]`(n)` (blocks a row of the displacement
@@ -15,12 +15,20 @@
 //! mesh, then the coverage of [`texture_reference::signed_distance`] at the rest point, the most ink of all
 //! triangles that draw the pixel). The CPU side never reads the displacement texture: it solves from each
 //! glyph's [`GlyphLattice`], so a block read from the wrong place on the GPU (a wrong `uLatticePerRow`, a row
-//! dropped) differs from it. The page logs one line, `parity: pixels P, edge E, off-by-1 A, worse W`, and the
-//! run passes when `W = 0` and `E > 0`.
+//! dropped) differs from it. The page logs one line, `parity: pixels P, edge E, off-by-1 A, worse W, max M,
+//! bound B, PASS|FAIL`, and passes when `M <= B` and `E > 0`.
 //!
-//! The tolerance (one 8-bit level) is the one measured for the lattice path in a regular state on three WebGL2
-//! back ends (`outline::lattice` module doc): the GPU and the CPU solve the rest point with the same expressions
-//! from the same f32 values and differ in rounding only, below one 8-bit step of coverage.
+//! The bound `B` is derived for each scene from its own parameters ([`ByteBound::derive`]: the line's total
+//! advance, the canvas fit, the anti-alias width, `||J^-1||` of the lattices and the largest displacement),
+//! as the largest difference f32 rounding alone can make between the two sides. The largest term is the
+//! pixel's glyph-box point: it is computed through `x_em`, which grows with the line's length, so a long line
+//! carries an absolute rounding of the point the lattice solve then passes on (measured: 3.4e-5 em of the
+//! point, and the same of the rest point, at the pixels that differ by 2 levels on a desktop data-centre GPU).
+//! Before writing the page the generator renders the CPU side twice more with every glyph reading a
+//! neighbouring glyph's block (one block along a row, and a row dropped) and refuses (exit 2) when either
+//! moves no pixel by more than `B`: a scene whose bound could hide a misaddressed block is not written.
+//! `floor` moves every glyph alike, the case it must refuse; `probe` adds the solved point and distance of
+//! every pixel to the page, read back from the GPU through a float target, and logs the gaps.
 //!
 //! SPDX-License-Identifier: LicenseRef-Proprietary; Sample outlines: synthetic, not from any copyrighted font.
 //! Author: Moroya Sakamoto
@@ -72,6 +80,81 @@ fn nodes(n: usize, g: usize) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// The scene's parameters the bound on the GPU / CPU difference depends on
+struct BoundInputs {
+    /// the text's total advance (em): the glyph-box point of a pixel is computed through `x_em` up to it
+    total_advance: f64,
+    /// one glyph's advance (em)
+    advance: f64,
+    /// the canvas fit scales of the shader (`sX`, `sY`)
+    sx: f64,
+    sy: f64,
+    /// the em box height with padding, and the anti-alias half-width (em)
+    em_h: f64,
+    anti_alias_em: f64,
+    /// the largest `1 / smallest singular value of J` over the glyphs' lattices (`regularity()`)
+    inv_j: f64,
+    /// the largest displacement component of any node
+    disp_max: f64,
+}
+
+/// The largest `|GPU byte - CPU byte|` rounding alone can make in this scene
+struct ByteBound {
+    levels: u8,
+    parts: String,
+}
+
+impl ByteBound {
+    /// The bound, term by term (`u = 2^-24`, the unit roundoff of f32). Both sides evaluate the same
+    /// expressions in f32; the GPU (GLSL ES 3.00 highp) rounds `+ - *` correctly and `/` within 2.5 ulp
+    /// (`5u` relative), a fused multiply-add only removes a rounding, and the CPU rounds every operation
+    /// correctly, so the GPU model bounds both sides and their difference is at most twice it.
+    /// 1. the pixel's glyph-box point `q` (fragment shader lines `nx = at.x / w * 2 - 1` to `u0`): `nx`
+    ///    within `11u`, `nx / sX` within `16u / sX`, `+ 1` adds `u (1 + 1 / sX)`, `* 0.5 * T` gives `x_em`
+    ///    within `T u (9 / sX + 1)`; `(x_em - x_off) / advance` adds `2u` (|u0| <= 2) before the division and
+    ///    `10u` after: the error grows with the line's length `T`, not with the glyph; `v0` within
+    ///    `0.5 u (16 / sY + 1 + 1 / sY)`
+    /// 2. the solve: a change `dq` of the point moves the rest point by at most `||J^-1|| |dq|`; the last
+    ///    Newton step's residual `g = c + d` carries the rounding of a 16-term Catmull-Rom sum
+    ///    (`sum |w| <= 1.5625`) and of `c`: `33u (2.5625 D) + 2u (1 + D)` per side (`D` the largest
+    ///    displacement), which moves the rest point by `||J^-1||` times it
+    /// 3. the distance: the outline point is `(u, v em_h - pad)`, so it moves by at most `max(1, em_h)` times
+    ///    the rest point, and the distance is 1-Lipschitz in it; its own evaluation adds `16u max(1, em_h)`
+    ///    per side
+    /// 4. the coverage `1 - smoothstep(-a, a, d)` has slope at most `0.75 / a`
+    /// 5. the bytes: both sides round `255 c` to the nearest integer, and `|round(x) - round(y)| <=
+    ///    floor(|x - y|) + 1`
+    ///
+    /// `||J^-1||` is taken at `regularity()`'s samples (8 per cell side), which is where the bound is
+    /// approximate; the floor check in `main` makes sure the bound stays below what a misaddressed block
+    /// moves
+    fn derive(i: &BoundInputs) -> Self {
+        let u = f64::powi(2.0, -24);
+        let x_em = i.total_advance * u * (9.0 / i.sx + 1.0);
+        let du0 = (x_em + 2.0 * u * i.advance) / i.advance + 10.0 * u;
+        let dv0 = 0.5 * u * (16.0 / i.sy + 1.0 + 1.0 / i.sy);
+        let dq = 2.0 * du0.hypot(dv0);
+        let eta = 33.0 * u * (2.5625 * i.disp_max) + 2.0 * u * (1.0 + i.disp_max);
+        let drest = i.inv_j * dq + 2.0 * i.inv_j * eta;
+        let scale = i.em_h.max(1.0);
+        let dd = scale * drest + 2.0 * 16.0 * u * scale;
+        let dc = 0.75 / i.anti_alias_em * dd;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "255 dc is a small non-negative number here; a bound of 255 or more refuses nothing"
+        )]
+        let levels = ((255.0 * dc).floor() as u32 + 1).min(255) as u8;
+        Self {
+            levels,
+            parts: format!(
+                "dq {dq:.3e} em, ||J^-1|| {:.3}, drest {drest:.3e} em, dd {dd:.3e} em, dc {dc:.3e}",
+                i.inv_j
+            ),
+        }
+    }
+}
+
 /// the shader's smoothstep in f32
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -113,6 +196,11 @@ fn main() {
     let px_per_em: f32 = args
         .get(3)
         .map_or(20.0, |a| a.parse().expect("px: a number"));
+    // `probe`: also embed, per drawn pixel, the CPU's [u0, rest u, rest v, distance] of the triangle that
+    // wins it, and read the GPU's values back from a float render target (diagnosis of a difference)
+    let probe = args.get(4).is_some_and(|a| a == "probe");
+    // `floor`: every glyph moved alike, so no misaddressed block can be told apart; the run must refuse
+    let floor = args.get(4).is_some_and(|a| a == "floor");
     let per_row = lattice_per_row(n);
     let glyphs = per_row + 2;
     let shift = std::cell::Cell::new(0.0f32);
@@ -131,7 +219,8 @@ fn main() {
     let tex = payload.to_textures();
     let lattices: Vec<GlyphLattice> = (0..glyphs)
         .map(|g| {
-            let l = GlyphLattice::new(n, K, &nodes(n, g)).expect("the lattice is in range");
+            let l = GlyphLattice::new(n, K, &nodes(n, if floor { 0 } else { g }))
+                .expect("the lattice is in range");
             assert!(!l.regularity().folded(), "glyph {g}'s lattice is regular");
             l
         })
@@ -161,67 +250,129 @@ fn main() {
 
     // expected red channel, rows from the bottom (as readPixels returns them): per triangle of each glyph's
     // grown mesh, the pixels whose centre it holds, solved and evaluated as the fragment shader does; the most
-    // ink of all that draw a pixel
-    let mut cover: Vec<Option<f32>> = vec![None; w * h];
-    for (g, (at, l)) in payload.layout().iter().zip(&lattices).enumerate() {
-        let advance = at.advance;
-        let px = [
-            total_advance / (wf.max(1.0) * sx * advance.max(1e-30)),
-            1.0 / (hf.max(1.0) * sy),
-        ];
-        for tri in l.triangles() {
-            let gr = [0, 1, 2].map(|i| {
-                [
-                    tri.deformed[i][0] + tri.outward[i][0] * px[0],
-                    tri.deformed[i][1] + tri.outward[i][1] * px[1],
-                ]
-            });
-            // the triangle's box in pixels (x from the glyph box's u, y from v; rows from the bottom)
-            let to_col = |u: f32| ((at.x_offset + u * advance) / total_advance * 2.0 - 1.0) * sx;
-            let to_row = |v: f32| (v * 2.0 - 1.0) * sy;
-            let (mut c0, mut c1, mut r0, mut r1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-            for p in &gr {
-                let (nx, ny) = (to_col(p[0]), to_row(p[1]));
-                let (cx, cy) = ((nx + 1.0) * 0.5 * wf, (ny + 1.0) * 0.5 * hf);
-                c0 = c0.min(cx);
-                c1 = c1.max(cx);
-                r0 = r0.min(cy);
-                r1 = r1.max(cy);
-            }
-            let col_lo = (c0 - 1.0).floor().max(0.0) as usize;
-            let col_hi = ((c1 + 1.0).ceil() as usize).min(w);
-            let row_lo = (r0 - 1.0).floor().max(0.0) as usize;
-            let row_hi = ((r1 + 1.0).ceil() as usize).min(h);
-            for row in row_lo..row_hi {
-                let ay = row as f32 + 0.5;
-                let ny = 1.0 - (hf - ay) / hf * 2.0;
-                let v = (ny / sy + 1.0) * 0.5;
-                for col in col_lo..col_hi {
-                    let ax = col as f32 + 0.5;
-                    let nx = ax / wf * 2.0 - 1.0;
-                    let x_em = (nx / sx + 1.0) * 0.5 * total_advance;
-                    let q = [(x_em - at.x_offset) / advance, v];
-                    if !holds(&gr, q) {
-                        continue;
+    // ink of all that draw a pixel. `owner(g)` names the lattice whose displacements glyph g's cells read
+    // (g itself; another glyph to model a shader that reads the wrong block of the displacement texture)
+    let render = |owner: &dyn Fn(usize) -> usize, probe: bool| {
+        let mut cover: Vec<Option<f32>> = vec![None; w * h];
+        let mut probes: Vec<[f32; 4]> = vec![[f32::NAN; 4]; if probe { w * h } else { 0 }];
+        for (g, (at, own)) in payload.layout().iter().zip(&lattices).enumerate() {
+            let l = &lattices[owner(g)];
+            let advance = at.advance;
+            let px = [
+                total_advance / (wf.max(1.0) * sx * advance.max(1e-30)),
+                1.0 / (hf.max(1.0) * sy),
+            ];
+            for tri in own.triangles() {
+                let gr = [0, 1, 2].map(|i| {
+                    [
+                        tri.deformed[i][0] + tri.outward[i][0] * px[0],
+                        tri.deformed[i][1] + tri.outward[i][1] * px[1],
+                    ]
+                });
+                // the triangle's box in pixels (x from the glyph box's u, y from v; rows from the bottom)
+                let to_col =
+                    |u: f32| ((at.x_offset + u * advance) / total_advance * 2.0 - 1.0) * sx;
+                let to_row = |v: f32| (v * 2.0 - 1.0) * sy;
+                let (mut c0, mut c1, mut r0, mut r1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for p in &gr {
+                    let (nx, ny) = (to_col(p[0]), to_row(p[1]));
+                    let (cx, cy) = ((nx + 1.0) * 0.5 * wf, (ny + 1.0) * 0.5 * hf);
+                    c0 = c0.min(cx);
+                    c1 = c1.max(cx);
+                    r0 = r0.min(cy);
+                    r1 = r1.max(cy);
+                }
+                let col_lo = (c0 - 1.0).floor().max(0.0) as usize;
+                let col_hi = ((c1 + 1.0).ceil() as usize).min(w);
+                let row_lo = (r0 - 1.0).floor().max(0.0) as usize;
+                let row_hi = ((r1 + 1.0).ceil() as usize).min(h);
+                for row in row_lo..row_hi {
+                    let ay = row as f32 + 0.5;
+                    let ny = 1.0 - (hf - ay) / hf * 2.0;
+                    let v = (ny / sy + 1.0) * 0.5;
+                    for col in col_lo..col_hi {
+                        let ax = col as f32 + 0.5;
+                        let nx = ax / wf * 2.0 - 1.0;
+                        let x_em = (nx / sx + 1.0) * 0.5 * total_advance;
+                        let q = [(x_em - at.x_offset) / advance, v];
+                        if !holds(&gr, q) {
+                            continue;
+                        }
+                        let Some([ru, rv]) = l.rest_point(tri, q, px) else {
+                            continue;
+                        };
+                        if advance <= 0.0 || !(0.0..1.0).contains(&ru) || !(0.0..1.0).contains(&rv)
+                        {
+                            continue;
+                        }
+                        let d =
+                            texture_reference::signed_distance(&tex, g, [ru, rv * em_h - Y_PAD_EM]);
+                        let c = 1.0 - smoothstep(-ANTI_ALIAS_EM, ANTI_ALIAS_EM, d);
+                        let slot = &mut cover[row * w + col];
+                        if probe && slot.is_none_or(|m| c > m) {
+                            probes[row * w + col] = [q[0], ru, rv, d];
+                        }
+                        *slot = Some(slot.map_or(c, |m: f32| m.max(c)));
                     }
-                    let Some([ru, rv]) = l.rest_point(tri, q, px) else {
-                        continue;
-                    };
-                    if advance <= 0.0 || !(0.0..1.0).contains(&ru) || !(0.0..1.0).contains(&rv) {
-                        continue;
-                    }
-                    let d = texture_reference::signed_distance(&tex, g, [ru, rv * em_h - Y_PAD_EM]);
-                    let c = 1.0 - smoothstep(-ANTI_ALIAS_EM, ANTI_ALIAS_EM, d);
-                    let slot = &mut cover[row * w + col];
-                    *slot = Some(slot.map_or(c, |m: f32| m.max(c)));
                 }
             }
         }
-    }
-    let expected: Vec<u8> = cover
+        (cover, probes)
+    };
+    let bytes = |cover: &[Option<f32>]| -> Vec<u8> {
+        cover
+            .iter()
+            .map(|c| (c.unwrap_or(0.0) * 255.0).round() as u8)
+            .collect()
+    };
+    let (cover, probes) = render(&|g| g, probe);
+    let expected = bytes(&cover);
+
+    // the bound on |GPU byte - CPU byte| this scene allows, from its own parameters (see the module doc)
+    let reg: Vec<_> = lattices.iter().map(GlyphLattice::regularity).collect();
+    let inv_j = reg
         .iter()
-        .map(|c| (c.unwrap_or(0.0) * 255.0).round() as u8)
-        .collect();
+        .map(|r| 1.0 / f64::from(r.min_stretch))
+        .fold(0.0f64, f64::max);
+    let disp_max = lattices
+        .iter()
+        .flat_map(|l| l.padded_displacements().iter().flatten())
+        .map(|x| f64::from(x.abs()))
+        .fold(0.0f64, f64::max);
+    let bound = ByteBound::derive(&BoundInputs {
+        total_advance: f64::from(total_advance),
+        advance: 1.0,
+        sx: f64::from(sx),
+        sy: f64::from(sy),
+        em_h: f64::from(em_h),
+        anti_alias_em: f64::from(ANTI_ALIAS_EM),
+        inv_j,
+        disp_max,
+    });
+    // floor: a shader that reads a neighbouring glyph's block must move some pixel by more than the bound,
+    // or this scene could not tell a misaddressed block from rounding (checked for the two shifts the
+    // addressing can make: one block along a row, and a row dropped)
+    let max_diff = |other: &[u8]| {
+        expected
+            .iter()
+            .zip(other)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0)
+    };
+    let along = max_diff(&bytes(&render(&|g| (g + 1) % glyphs, false).0));
+    let row_dropped = max_diff(&bytes(&render(&|g| g % per_row, false).0));
+    println!(
+        "bound {} levels ({}); a shift of one block moves up to {along} levels, a dropped row {row_dropped}",
+        bound.levels, bound.parts
+    );
+    if along <= bound.levels || row_dropped <= bound.levels {
+        eprintln!(
+            "scene too weak for its bound: a misaddressed block moves {along} / {row_dropped} levels, the bound allows {}",
+            bound.levels
+        );
+        std::process::exit(2);
+    }
     let drawn = cover.iter().filter(|c| c.is_some()).count();
 
     let html = TEMPLATE_HTML
@@ -235,6 +386,7 @@ fn main() {
         .replace("{{DISP_H}}", &disp.height().to_string())
         .replace("{{PER_ROW}}", &disp.per_row().to_string())
         .replace("{{N}}", &n.to_string())
+        .replace("{{BOUND}}", &bound.levels.to_string())
         .replace("{{K}}", &K.to_string())
         .replace("{{VERTEX_FLOATS}}", &LATTICE_VERTEX_FLOATS.to_string())
         .replace("{{VERTEX_COUNT}}", &vertex_count.to_string())
@@ -266,6 +418,22 @@ fn main() {
         .replace(
             "{{EXPECTED_JSON}}",
             &serde_json::to_string(&expected).expect("json"),
+        )
+        .replace(
+            "{{PROBE_JSON}}",
+            &if probe {
+                // NaN (not drawn) as null
+                serde_json::to_string(
+                    &probes
+                        .iter()
+                        .flatten()
+                        .map(|v| v.is_finite().then_some(*v))
+                        .collect::<Vec<_>>(),
+                )
+                .expect("json")
+            } else {
+                "null".into()
+            },
         );
     std::fs::File::create(&out_path)
         .and_then(|mut f| f.write_all(html.as_bytes()))
