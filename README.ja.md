@@ -101,6 +101,7 @@ CJK では同じ呼び出しが `cjk::ids_db` + `cjk::radicals` +
 - **S6.3.3 完了** — polygon outline shader path (v0.6.0-v0.6.7):
   - Winding-number test in fragment shader、輪郭は data texture 3 枚から `texelFetch` で読む
   - 字ごとの点数・輪郭数の上限なし (0.10.0)、1 text = 1 回の instanced draw、texture の上限を超える text は詰める時に error (切らない)
+  - text ごとの upload の byte: 画素の texture 0 B、輪郭の数値は `examples/outline_texture_parity` の 7 字 10,400 点の text で 163,840 B (実測、text が要る行の数だけ、点と字は 1 行 32 KiB、輪郭は 1 行 16 KiB)
   - Aspect-preserving canvas fit + descender Y padding (0.15 em)
   - L0/L1 分離: L0 = shader path のみ、L1 (outline provider) = BIZ UDPGothic
     outline data provider (JIS X 0208 Level 1、3,344 kanji)
