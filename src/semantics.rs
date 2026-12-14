@@ -11,7 +11,7 @@
 //! # Hex form
 //!
 //! ```text
-//! 7bf9c2ab33baee408cd63452a4753372eb4277b88a4688adbaffa825dfca5190
+//! 68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e
 //! ```
 //!
 //! # Fold
@@ -84,7 +84,7 @@ pub const FONT_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     ),
     (
         "multi outline textures",
-        hex32("a6bf184fc113abc44afefb758c88db0230fa52e0de212e621b6cd22ce10f2b7a"),
+        hex32("62d7e8c67ea86eadced2e3a9a7d405dd71880f873f53077be2034637393bf832"),
     ),
     (
         "styled glyph pixels",
@@ -186,7 +186,7 @@ pub const FONT_SEMANTICS_CHECKED_AT: (&str, &str) = ("0.10.0", "1.98.1");
 /// Content hash of what this crate computes for fixed inputs: the fold of [`FONT_SEMANTICS_PINS`]
 /// described in the [module documentation](self)
 pub const FONT_SEMANTICS_ID: [u8; 32] =
-    hex32("7bf9c2ab33baee408cd63452a4753372eb4277b88a4688adbaffa825dfca5190");
+    hex32("68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e");
 
 /// The values [`FONT_SEMANTICS_ID`] had before: a stamped form under one of them was computed to the same bytes
 /// this build computes, so [`crate::law_stamp::read`] reads it. `210bcb70…` folded alice-det-math's whole

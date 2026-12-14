@@ -368,7 +368,7 @@ fn the_identifier_is_the_fold_of_the_table() {
 fn the_identifier_is_the_recorded_value() {
     assert_eq!(
         hex(&FONT_SEMANTICS_ID),
-        "7bf9c2ab33baee408cd63452a4753372eb4277b88a4688adbaffa825dfca5190"
+        "68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e"
     );
 }
 
