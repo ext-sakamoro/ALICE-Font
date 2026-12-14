@@ -17,6 +17,18 @@ const canvas = document.getElementById("c");
 const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false, depth: true });
 function fail(msg) { console.error("parity: " + msg); throw new Error(msg); }
 if (!gl) fail("no webgl2");
+// `?mutant=` draws a deliberately wrong addressing, which the comparison must refuse (run.mjs requires FAIL):
+// `per-row+1` / `per-row-1` pass a wrong uLatticePerRow, `row` drops the row term of the block address
+const MUTANT = new URLSearchParams(location.search).get("mutant") || "";
+const MUTANTS = ["", "per-row+1", "per-row-1", "row"];
+if (!MUTANTS.includes(MUTANT)) fail(`unknown mutant ${MUTANT}`);
+const ROW_TERM = "(glyphIdx / uLatticePerRow) * side";
+function fragSource() {
+  const src = document.getElementById("frag-shader").textContent.trim();
+  if (MUTANT !== "row") return src;
+  if (src.split(ROW_TERM).length !== 2) fail("the row term to drop is not in the shader once");
+  return src.replace(ROW_TERM, "0");
+}
 function compile(kind, src) {
   const s = gl.createShader(kind); gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) fail("compile: " + gl.getShaderInfoLog(s));
@@ -24,7 +36,7 @@ function compile(kind, src) {
 }
 const prog = gl.createProgram();
 gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById("vert-shader").textContent.trim()));
-gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById("frag-shader").textContent.trim()));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragSource()));
 gl.linkProgram(prog);
 if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) fail("link: " + gl.getProgramInfoLog(prog));
 gl.useProgram(prog);
@@ -55,7 +67,8 @@ texture(0, "uOutlinePoints", gl.RGBA32F, gl.RGBA, gl.FLOAT, new Float32Array({{P
 texture(1, "uOutlineContours", gl.RG32I, gl.RG_INTEGER, gl.INT, new Int32Array({{CONTOURS_JSON}}), W, {{CONTOURS_ROWS}});
 texture(2, "uOutlineGlyphs", gl.RGBA32F, gl.RGBA, gl.FLOAT, new Float32Array({{GLYPHS_JSON}}), W, {{GLYPHS_ROWS}});
 texture(3, "uDisp", gl.RG32F, gl.RG, gl.FLOAT, new Float32Array({{DISP_JSON}}), {{DISP_W}}, {{DISP_H}});
-gl.uniform1i(gl.getUniformLocation(prog, "uLatticePerRow"), {{PER_ROW}});
+const PER_ROW = {{PER_ROW}} + (MUTANT === "per-row+1" ? 1 : MUTANT === "per-row-1" ? -1 : 0);
+gl.uniform1i(gl.getUniformLocation(prog, "uLatticePerRow"), PER_ROW);
 gl.uniform1i(gl.getUniformLocation(prog, "uLatticeN"), {{N}});
 gl.uniform1i(gl.getUniformLocation(prog, "uLatticeK"), {{K}});
 gl.uniform1f(gl.getUniformLocation(prog, "uTotalAdvance"), {{TOTAL_ADVANCE}});
@@ -148,7 +161,7 @@ if (PROBE) {
 }
 // the bound rounding alone can make in this scene, derived by the generator from the scene's parameters
 const BOUND = {{BOUND}};
-console.info(`parity: pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}, max ${maxd}, bound ${BOUND}, ${maxd <= BOUND && edge > 0 ? "PASS" : "FAIL"}${first}`);
+console.info(`parity: ${MUTANT ? "mutant " + MUTANT + ", " : ""}pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}, max ${maxd}, bound ${BOUND}, ${maxd <= BOUND && edge > 0 ? "PASS" : "FAIL"}${first}`);
 </script>
 </body>
 </html>

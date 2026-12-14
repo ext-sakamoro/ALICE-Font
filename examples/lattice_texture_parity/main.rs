@@ -2,7 +2,8 @@
 //! against the CPU drawing of the same lattices
 //!
 //! ```sh
-//! cargo run --release --example lattice_texture_parity --features serde -- parity.html [n] [px] [probe|floor]
+//! cargo run --release --example lattice_texture_parity --features serde -- parity.html [n] [px] [probe|floor|floor-tail]
+//! node examples/lattice_texture_parity/run.mjs parity.html [swiftshader|vulkan|gl-egl] [--hardware]
 //! ```
 //!
 //! Writes a page that draws `P + 2` glyphs, `P` = [`lattice_per_row`]`(n)` (blocks a row of the displacement
@@ -18,17 +19,30 @@
 //! dropped) differs from it. The page logs one line, `parity: pixels P, edge E, off-by-1 A, worse W, max M,
 //! bound B, PASS|FAIL`, and passes when `M <= B` and `E > 0`.
 //!
+//! `run.mjs` loads the page in headless Chromium (ANGLE's back end of choice) once as written, which must
+//! PASS, and once per mutant the page carries (`?mutant=per-row+1`, `per-row-1`: a wrong `uLatticePerRow`;
+//! `row`: the row term of the block address dropped from the shader), each of which must FAIL; a missing
+//! `parity:` line or an error fails the run, and `--hardware` refuses a software renderer.
+//!
 //! The bound `B` is derived for each scene from its own parameters ([`ByteBound::derive`]: the line's total
 //! advance, the canvas fit, the anti-alias width, `||J^-1||` of the lattices and the largest displacement),
 //! as the largest difference f32 rounding alone can make between the two sides. The largest term is the
 //! pixel's glyph-box point: it is computed through `x_em`, which grows with the line's length, so a long line
 //! carries an absolute rounding of the point the lattice solve then passes on (measured: 3.4e-5 em of the
 //! point, and the same of the rest point, at the pixels that differ by 2 levels on a desktop data-centre GPU).
-//! Before writing the page the generator renders the CPU side twice more with every glyph reading a
-//! neighbouring glyph's block (one block along a row, and a row dropped) and refuses (exit 2) when either
-//! moves no pixel by more than `B`: a scene whose bound could hide a misaddressed block is not written.
-//! `floor` moves every glyph alike, the case it must refuse; `probe` adds the solved point and distance of
-//! every pixel to the page, read back from the GPU through a float target, and logs the gaps.
+//! The two scenes check different things for that reason: at `n = 4` (a 343-em line, 20 px/em) the bound is
+//! 37 levels, about 14 % of the range, so that scene proves the addressing of the blocks (a misread block
+//! moves pixels by up to 255 levels) and not the values; the value parity rests on `n = 64` (a 33-em line,
+//! 48 px/em), whose bound is 4 levels.
+//!
+//! Before writing the page the generator renders the CPU side again with each glyph reading another glyph's
+//! block (the next block, the previous one, a row dropped, and the blocks `uLatticePerRow = P - 1` and
+//! `P + 1` address) and takes, for each, the smallest over the glyphs it moves of that glyph's largest pixel
+//! change (pixels attributed to a glyph by its advance box). If any is not above `B` the generator refuses
+//! (exit 2): a scene whose bound could hide one misaddressed glyph is not written. Per glyph, because a real
+//! `uLatticePerRow` off by one misreads only the glyphs from `P - 1` on. `floor` moves every glyph alike, and
+//! `floor-tail` only the glyphs from `P - 2` on, the two cases it must refuse; `probe` adds the solved point
+//! and distance of every pixel to the page, read back from the GPU through a float target, and logs the gaps.
 //!
 //! SPDX-License-Identifier: LicenseRef-Proprietary; Sample outlines: synthetic, not from any copyrighted font.
 //! Author: Moroya Sakamoto
@@ -201,6 +215,9 @@ fn main() {
     let probe = args.get(4).is_some_and(|a| a == "probe");
     // `floor`: every glyph moved alike, so no misaddressed block can be told apart; the run must refuse
     let floor = args.get(4).is_some_and(|a| a == "floor");
+    // `floor-tail`: only the glyphs from `P - 2` on moved alike (the ones a `uLatticePerRow` off by one
+    // misreads); every other glyph differs from its neighbours, so a floor over the whole page would pass it
+    let floor_tail = args.get(4).is_some_and(|a| a == "floor-tail");
     let per_row = lattice_per_row(n);
     let glyphs = per_row + 2;
     let shift = std::cell::Cell::new(0.0f32);
@@ -219,8 +236,21 @@ fn main() {
     let tex = payload.to_textures();
     let lattices: Vec<GlyphLattice> = (0..glyphs)
         .map(|g| {
-            let l = GlyphLattice::new(n, K, &nodes(n, if floor { 0 } else { g }))
-                .expect("the lattice is in range");
+            let l = GlyphLattice::new(
+                n,
+                K,
+                &nodes(
+                    n,
+                    if floor {
+                        0
+                    } else if floor_tail {
+                        g.min(per_row - 2)
+                    } else {
+                        g
+                    },
+                ),
+            )
+            .expect("the lattice is in range");
             assert!(!l.regularity().folded(), "glyph {g}'s lattice is regular");
             l
         })
@@ -349,27 +379,74 @@ fn main() {
         inv_j,
         disp_max,
     });
-    // floor: a shader that reads a neighbouring glyph's block must move some pixel by more than the bound,
-    // or this scene could not tell a misaddressed block from rounding (checked for the two shifts the
-    // addressing can make: one block along a row, and a row dropped)
-    let max_diff = |other: &[u8]| {
-        expected
-            .iter()
-            .zip(other)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0)
+    // floor: every glyph a misaddressing moves must move some pixel of its own by more than the bound, or the
+    // scene could not tell that glyph's wrong block from rounding. Measured per glyph (the pixels whose centre
+    // falls in its advance box), and the floor is the smallest over the glyphs the mapping moves: a real
+    // `uLatticePerRow` off by one misreads only the glyphs from `P - 1` on, which a maximum over the page
+    // would hide behind the other glyphs. Mappings: the next block, the previous block, a row dropped, and the
+    // addresses `uLatticePerRow = P - 1` / `P + 1` read (a block outside the written ones is left out)
+    let glyph_of_col: Vec<Option<usize>> = (0..w)
+        .map(|col| {
+            let nx = (col as f32 + 0.5) / wf * 2.0 - 1.0;
+            let x_em = (nx / sx + 1.0) * 0.5 * total_advance;
+            payload
+                .layout()
+                .iter()
+                .position(|at| (at.x_offset..at.x_offset + at.advance).contains(&x_em))
+        })
+        .collect();
+    let floor_of = |owner: &dyn Fn(usize) -> Option<usize>| {
+        let moved: Vec<usize> = (0..glyphs)
+            .filter_map(|g| owner(g).map(|o| (g, o)))
+            .filter(|(g, o)| g != o)
+            .map(|(g, _)| g)
+            .collect();
+        let other = bytes(&render(&|g| owner(g).unwrap_or(g), false).0);
+        let mut per_glyph = vec![0u8; glyphs];
+        for (i, (a, b)) in expected.iter().zip(&other).enumerate() {
+            if let Some(g) = glyph_of_col[i % w] {
+                per_glyph[g] = per_glyph[g].max(a.abs_diff(*b));
+            }
+        }
+        let floor = moved.iter().map(|&g| per_glyph[g]).min();
+        (floor, moved.len())
     };
-    let along = max_diff(&bytes(&render(&|g| (g + 1) % glyphs, false).0));
-    let row_dropped = max_diff(&bytes(&render(&|g| g % per_row, false).0));
-    println!(
-        "bound {} levels ({}); a shift of one block moves up to {along} levels, a dropped row {row_dropped}",
-        bound.levels, bound.parts
-    );
-    if along <= bound.levels || row_dropped <= bound.levels {
+    let real = |p: usize| {
+        move |g: usize| {
+            let (col, row) = (g % p, g / p);
+            (col < per_row)
+                .then_some(row * per_row + col)
+                .filter(|&b| b < glyphs)
+        }
+    };
+    // which glyph's block each glyph reads (`None`: a block outside the written ones)
+    type Owner<'a> = &'a dyn Fn(usize) -> Option<usize>;
+    let mappings: [(&str, Owner); 5] = [
+        ("next block", &|g| {
+            Some(if g + 1 < glyphs { g + 1 } else { g - 1 })
+        }),
+        ("previous block", &|g| Some(if g > 0 { g - 1 } else { 1 })),
+        ("row dropped", &|g| Some(g % per_row)),
+        ("per row - 1", &real(per_row - 1)),
+        ("per row + 1", &real(per_row + 1)),
+    ];
+    let mut weak = Vec::new();
+    for (name, owner) in mappings {
+        let (floor, moved) = floor_of(owner);
+        let floor = floor.unwrap_or(0);
+        println!(
+            "floor {name}: {moved} glyphs moved, the least moved glyph changes {floor} levels"
+        );
+        if floor <= bound.levels {
+            weak.push(format!("{name} ({floor})"));
+        }
+    }
+    println!("bound {} levels ({})", bound.levels, bound.parts);
+    if !weak.is_empty() {
         eprintln!(
-            "scene too weak for its bound: a misaddressed block moves {along} / {row_dropped} levels, the bound allows {}",
-            bound.levels
+            "scene too weak for its bound of {} levels: a glyph misaddressed by {} moves no pixel past it",
+            bound.levels,
+            weak.join(", ")
         );
         std::process::exit(2);
     }
