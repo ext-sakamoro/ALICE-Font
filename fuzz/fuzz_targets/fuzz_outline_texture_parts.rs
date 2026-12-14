@@ -24,6 +24,8 @@ enum Edit {
     Point(u16, f32),
     Contour(u16, i32),
     Glyph(u16, f32),
+    /// -0.0 in a glyph value (equal to 0.0, never written by the pack)
+    NegativeZeroGlyph(u16),
     TruncatePoints(u16),
 }
 
@@ -98,12 +100,27 @@ fuzz_target!(|input: FuzzInput| {
                     *x = v;
                 }
             }
+            Edit::NegativeZeroGlyph(i) => {
+                if let Some(x) = p.glyphs.get_mut(usize::from(i)) {
+                    *x = -0.0;
+                }
+            }
             Edit::TruncatePoints(n) => p.points.truncate(usize::from(n)),
         }
     }
+    // the pack writes no -0.0 in a glyph's contour fields: parts holding one are refused
+    let negative_zero = (0..p.glyph_count.min(p.glyphs.len() / 4)).any(|g| {
+        p.glyphs[g * 4 + 2..g * 4 + 4]
+            .iter()
+            .any(|v| v.to_bits() == (-0.0f32).to_bits())
+    });
     let Ok(tex) = OutlineTextures::from_parts(p) else {
         return;
     };
+    assert!(
+        !negative_zero,
+        "parts with -0.0 in a glyph's contour field were accepted"
+    );
     for g in 0..tex.glyph_count() {
         for at in [[0.5f32, 0.5], [0.0, -0.2], [1.2, 0.9]] {
             let d = texture_reference::signed_distance(&tex, g, at);

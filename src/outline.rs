@@ -777,7 +777,8 @@ pub enum OutlineTextureError {
     },
     /// The text's advance is not finite and above 0 (the shaders divide by it)
     TotalAdvance(f32),
-    /// A glyph's first contour or contour count is not a whole number in `0..2^23` (exact in f32)
+    /// A glyph's first contour or contour count is not a whole number in `0..2^23` (exact in f32) with the sign
+    /// bit clear (`-0.0` is refused: the pack writes `+0.0`)
     GlyphField {
         /// the glyph
         glyph: usize,
@@ -949,7 +950,10 @@ pub fn check_texture_parts(p: &OutlineTextureParts) -> Result<(), OutlineTexture
     check_total_advance(p.total_advance)?;
     // 2^23: the largest whole number range exact in f32
     const EXACT: f32 = 8_388_608.0;
-    let whole = |v: f32| v.is_finite() && (0.0..EXACT).contains(&v) && (v as u32) as f32 == v;
+    // a whole number in 0..2^23 with the sign bit clear: to_textures writes +0.0, never -0.0
+    let whole = |v: f32| {
+        v.is_finite() && v.is_sign_positive() && (0.0..EXACT).contains(&v) && (v as u32) as f32 == v
+    };
     let contour_capacity = p.contours_rows * w;
     let mut contours = 0usize;
     for g in 0..p.glyph_count {

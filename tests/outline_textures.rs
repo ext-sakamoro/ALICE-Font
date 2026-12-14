@@ -688,3 +688,32 @@ fn new_refuses_the_values_the_textures_cannot_hold() {
     );
     assert!(new(vec![a], vec![at(1.0, 0.0)], 1.0).is_ok());
 }
+
+/// `-0.0` equals `0.0` but is not what the pack writes: refused in a glyph's first contour and in its count
+#[test]
+fn a_negative_zero_in_a_glyph_field_is_refused() {
+    let mut compared = 0;
+    for (glyph, field) in [(0usize, 2usize), (1, 3)] {
+        let mut p = two_glyph_parts();
+        if field == 3 {
+            // glyph 1 the last, with no contours: its count 0 written as -0.0
+            p.glyphs[4 + 3] = 0.0;
+            p.contours[2 * 2..5 * 2].fill(0);
+            p.points[40 * 2..52 * 2].fill(0.0);
+        }
+        assert!(
+            OutlineTextures::from_parts(p.clone()).is_ok(),
+            "the +0.0 form is accepted"
+        );
+        p.glyphs[glyph * 4 + field] = -0.0;
+        match OutlineTextures::from_parts(p) {
+            Err(OutlineTextureError::GlyphField { glyph: g, value }) => {
+                assert_eq!(g, glyph);
+                assert_eq!(value.to_bits(), (-0.0f32).to_bits());
+            }
+            other => panic!("glyph {glyph} field {field}: {other:?}"),
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, 2);
+}
