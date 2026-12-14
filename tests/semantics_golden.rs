@@ -207,13 +207,37 @@ fn skeleton_string_payload_std140() {
     );
 }
 
-/// Pin 10 — the outline textures of a two-glyph text, every byte the multi-outline shaders read: a header
+/// A pentagon over nothing else: one contour of 5 points, so it differs from [`star_over_box`] (2 contours,
+/// 14 points) in both counts and an exchange of the two glyphs' data moves every later offset.
+fn pentagon() -> OutlineGlyph {
+    OutlineGlyph {
+        codepoint: 'y',
+        contours: vec![vec![
+            [0.5, 0.8],
+            [0.85, 0.55],
+            [0.72, 0.05],
+            [0.28, 0.05],
+            [0.15, 0.55],
+        ]],
+        advance: 0.625,
+    }
+}
+
+/// The text of pin 10: `xy` 241 times, 4,097 points, so the point texture wraps to a second row
+const MULTI_OUTLINE_PAIRS: usize = 241;
+
+/// Every byte the multi-outline shaders read for pin 10's text, with `x` and `y` drawn by `lookup`: a header
 /// (the text's advance as f32, then the glyph count and the rows of the point, contour and glyph textures as
 /// u32), then the three textures row after row (points and glyphs f32, contours i32), all little-endian.
-#[test]
-fn multi_outline_textures() {
-    let payload = pack_outline_string("xx", |_| Some(star_over_box())).expect("the text packs");
+fn multi_outline_bytes(lookup: impl Fn(char) -> Option<OutlineGlyph>) -> Vec<u8> {
+    let payload =
+        pack_outline_string(&"xy".repeat(MULTI_OUTLINE_PAIRS), lookup).expect("the text packs");
     let tex = payload.to_textures();
+    assert_eq!(
+        tex.points_rows(),
+        2,
+        "the point texture wraps to a second row"
+    );
     let mut out = Vec::new();
     push_f32(&mut out, tex.total_advance());
     for n in [
@@ -233,11 +257,44 @@ fn multi_outline_textures() {
     for &v in tex.glyphs() {
         push_f32(&mut out, v);
     }
+    out
+}
+
+fn star_or_pentagon(c: char) -> Option<OutlineGlyph> {
+    match c {
+        'x' => Some(star_over_box()),
+        'y' => Some(pentagon()),
+        _ => None,
+    }
+}
+
+/// Pin 10 — the outline textures of a text of two different outlines (`xy` repeated, the point texture
+/// wrapping to a second row), every byte the multi-outline shaders read ([`multi_outline_bytes`]).
+#[test]
+fn multi_outline_textures() {
     assert_golden(
         "multi outline textures",
-        &out,
-        "a6bf184fc113abc44afefb758c88db0230fa52e0de212e621b6cd22ce10f2b7a",
+        &multi_outline_bytes(star_or_pentagon),
+        "62d7e8c67ea86eadced2e3a9a7d405dd71880f873f53077be2034637393bf832",
     );
+}
+
+/// Pin 10 sees which glyph carries which outline: the same text with the two outlines exchanged (a lookup or
+/// packing that swaps glyph data) moves the digest, as does a text whose glyphs all carry one outline.
+#[test]
+fn multi_outline_textures_see_a_glyph_data_swap() {
+    let swapped = multi_outline_bytes(|c| match c {
+        'x' => Some(pentagon()),
+        'y' => Some(star_over_box()),
+        _ => None,
+    });
+    let pinned = hex(&sha256(&multi_outline_bytes(star_or_pentagon)));
+    assert!(golden_mismatch(&swapped, &pinned).is_some());
+    let same = multi_outline_bytes(|c| match c {
+        'x' | 'y' => Some(star_over_box()),
+        _ => None,
+    });
+    assert!(golden_mismatch(&same, &pinned).is_some());
 }
 
 /// Pin 9 — the styled raster (outline, shadow, glow and gradient) of the pin-1 field: every pixel's RGBA.
