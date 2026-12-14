@@ -621,10 +621,11 @@ impl MultiOutlineGlyphPayload {
         };
         // every payload `new` accepts makes textures the one check accepts (the round-trip tests run it in
         // release too)
-        #[cfg(debug_assertions)]
-        if let Err(e) = check_texture_parts(&tex.clone().into_parts()) {
-            panic!("to_textures made textures the check refuses: {e}");
-        }
+        debug_assert_eq!(
+            check_texture_parts(&tex.clone().into_parts()),
+            Ok(()),
+            "to_textures made textures the check refuses"
+        );
         tex
     }
 }
