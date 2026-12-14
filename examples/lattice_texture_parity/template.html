@@ -75,15 +75,80 @@ gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
 const err = gl.getError();
 if (err !== 0) fail("gl error " + err);
 const EXPECTED = {{EXPECTED_JSON}};
-let edge = 0, off1 = 0, worse = 0, first = "";
+let edge = 0, off1 = 0, worse = 0, first = "", maxd = 0;
 for (let i = 0; i < EXPECTED.length; i++) {
   const e = EXPECTED[i], g = px[4 * i];
   if (e > 0 && e < 255) edge++;
   const d = Math.abs(g - e);
   if (d === 1) off1++;
+  if (d > maxd) maxd = d;
   if (d > 1) { worse++; if (!first) first = ` first at x ${i % canvas.width} y ${Math.floor(i / canvas.width)} gpu ${g} cpu ${e}`; }
 }
-console.info(`parity: pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}${first}`);
+const PROBE = {{PROBE_JSON}};
+if (PROBE) {
+  // the same draw with the fragment's [u0, rest u, rest v, distance] written to a float target; the depth
+  // test keeps the same winning fragment as the colour draw (depth 1 - coverage)
+  if (!gl.getExtension("EXT_color_buffer_float")) fail("probe: no EXT_color_buffer_float");
+  const src = document.getElementById("frag-shader").textContent.trim();
+  const out = "fragColor = mix(uBgColor, uFgColor, coverage);";
+  if (src.split(out).length !== 2) fail("probe: colour line not found once");
+  const p2 = gl.createProgram();
+  gl.attachShader(p2, compile(gl.VERTEX_SHADER, document.getElementById("vert-shader").textContent.trim()));
+  gl.attachShader(p2, compile(gl.FRAGMENT_SHADER, src.replace(out, "fragColor = vec4(u0, rest.x, rest.y, sd);")));
+  gl.bindAttribLocation(p2, 0, "aSlot");
+  gl.linkProgram(p2);
+  if (!gl.getProgramParameter(p2, gl.LINK_STATUS)) fail("probe link: " + gl.getProgramInfoLog(p2));
+  // the probe program must see the same attributes and uniforms: copy them by name
+  const nU = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  const vals = [];
+  for (let i = 0; i < nU; i++) { const u = gl.getActiveUniform(prog, i); vals.push([u, gl.getUniform(prog, gl.getUniformLocation(prog, u.name))]); }
+  gl.useProgram(p2);
+  for (const [u, v] of vals) {
+    const loc = gl.getUniformLocation(p2, u.name); if (!loc) continue;
+    if (u.type === gl.FLOAT) gl.uniform1f(loc, v); else if (u.type === gl.FLOAT_VEC2) gl.uniform2fv(loc, v);
+    else if (u.type === gl.FLOAT_VEC4) gl.uniform4fv(loc, v); else gl.uniform1i(loc, v);
+  }
+  let off = 0;
+  for (const [name, size] of [["aSlot", 4], ["aD01", 4], ["aD2R0", 4], ["aR12", 4], ["aO01", 4], ["aO2", 2]]) {
+    const loc = gl.getAttribLocation(p2, name); if (loc < 0) fail("probe: no attribute " + name);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, F * 4, off * 4); off += size;
+  }
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  const ct = gl.createTexture(); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, ct);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, canvas.width, canvas.height);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ct, 0);
+  const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, canvas.width, canvas.height);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) fail("probe: framebuffer incomplete");
+  gl.clearBufferfv(gl.COLOR, 0, [NaN, NaN, NaN, NaN]); gl.clearBufferfv(gl.DEPTH, 0, [1]);
+  gl.drawArrays(gl.TRIANGLES, 0, {{VERTEX_COUNT}});
+  const fl = new Float32Array(canvas.width * canvas.height * 4);
+  gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.FLOAT, fl);
+  // pixel size in glyph-box units, as the shader computes it (advance 1 for every glyph of this page)
+  const pxU = {{TOTAL_ADVANCE}} / canvas.width, pxV = 1 / canvas.height;
+  const rows = [];
+  let maxDq = 0, maxDr = 0, maxDd = 0, compared = 0, other = 0, worstR = "";
+  for (let i = 0; i < EXPECTED.length; i++) {
+    const e = EXPECTED[i], g = px[4 * i], c = PROBE.slice(4 * i, 4 * i + 4);
+    if (c[0] === null || Number.isNaN(fl[4 * i])) continue;
+    // where two glyphs both reach a pixel with equal coverage (0 at the box edge) the GPU and the CPU may
+    // keep different ones: their u0 differ by a whole advance; compare only the same glyph's solve
+    if (Math.abs(fl[4 * i] - c[0]) > 0.5) { other++; continue; }
+    compared++;
+    const dq = Math.abs(fl[4 * i] - c[0]) / pxU, dr = Math.hypot((fl[4 * i + 1] - c[1]) / pxU, (fl[4 * i + 2] - c[2]) / pxV);
+    const dd = Math.abs(fl[4 * i + 3] - c[3]);
+    maxDq = Math.max(maxDq, dq); maxDd = Math.max(maxDd, dd);
+    if (dr > maxDr) { maxDr = dr; worstR = `x ${i % canvas.width} y ${Math.floor(i / canvas.width)} gpu ${g} cpu ${e} gpu rest ${fl[4*i+1]},${fl[4*i+2]} cpu rest ${c[1]},${c[2]} cpu d ${c[3]}`; }
+    if (Math.abs(g - e) > 1) rows.push(`x ${i % canvas.width} y ${Math.floor(i / canvas.width)} gpu ${g} cpu ${e} dq ${dq.toExponential(2)} px drest ${dr.toExponential(2)} px dd ${dd.toExponential(2)} em gpu q ${fl[4*i]} cpu q ${c[0]}`);
+  }
+  console.info(`probe: compared ${compared} (other glyph kept ${other}), max dq ${maxDq.toExponential(3)} px, max drest ${maxDr.toExponential(3)} px, max dd ${maxDd.toExponential(3)} em`);
+  console.info("probe: largest drest at " + worstR);
+  for (const r of rows) console.info("probe: " + r);
+}
+// the bound rounding alone can make in this scene, derived by the generator from the scene's parameters
+const BOUND = {{BOUND}};
+console.info(`parity: pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}, max ${maxd}, bound ${BOUND}, ${maxd <= BOUND && edge > 0 ? "PASS" : "FAIL"}${first}`);
 </script>
 </body>
 </html>
