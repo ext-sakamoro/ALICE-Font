@@ -38,6 +38,7 @@ pub const HEADER_LEN: usize = 8 + 2 + 2 + 32;
 
 /// Why [`read`] rejected the bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StampError {
     /// The leading bytes are not [`STAMP_MAGIC`] (not a stamped form, or a different format).
     BadMagic,

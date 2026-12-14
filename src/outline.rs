@@ -147,7 +147,8 @@ impl OutlineGlyph {
 /// A packed payload always holds every point and contour of its glyphs: an outline larger than the shader's
 /// per-glyph block is refused here, never cut (before 0.9 the writer dropped the points and contours past the
 /// block silently, and dense glyphs were drawn with strokes missing)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum OutlinePackError {
     /// No contour, or fewer than 3 points in all
     Empty,
@@ -187,6 +188,9 @@ pub enum OutlinePackError {
         /// layout entries
         layout: usize,
     },
+    /// A value the textures could not hold: the text's advance not finite and above 0, a point or a glyph's
+    /// advance or offset not finite (the same check [`OutlineTextures::from_parts`] makes)
+    Textures(OutlineTextureError),
 }
 
 impl core::fmt::Display for OutlinePackError {
@@ -215,6 +219,7 @@ impl core::fmt::Display for OutlinePackError {
             Self::LayoutLength { glyphs, layout } => {
                 write!(f, "{glyphs} glyphs but {layout} layout entries")
             }
+            Self::Textures(e) => write!(f, "{e}"),
         }
     }
 }
@@ -506,6 +511,23 @@ impl MultiOutlineGlyphPayload {
                 return Err(OutlinePackError::TextureFull { which, needed, max });
             }
         }
+        // the values the textures hold, by the same checks as [`check_texture_parts`] and at the same
+        // indices, so a payload this accepts makes textures `from_parts` accepts
+        let values = || -> Result<(), OutlineTextureError> {
+            check_total_advance(total_advance)?;
+            let mut point = 0usize;
+            for (g, (glyph, at)) in glyphs.iter().zip(&layout).enumerate() {
+                check_finite(TextureKind::Glyphs, g * 4, at.advance)?;
+                check_finite(TextureKind::Glyphs, g * 4 + 1, at.x_offset)?;
+                for p in glyph.contours.iter().flatten() {
+                    check_finite(TextureKind::Points, point * 2, p[0])?;
+                    check_finite(TextureKind::Points, point * 2 + 1, p[1])?;
+                    point += 1;
+                }
+            }
+            Ok(())
+        };
+        values().map_err(OutlinePackError::Textures)?;
         Ok(Self {
             glyphs,
             layout,
@@ -587,7 +609,7 @@ impl MultiOutlineGlyphPayload {
             glyphs[g * 4 + 2] = first_contour as f32;
             glyphs[g * 4 + 3] = glyph.contours.len() as f32;
         }
-        OutlineTextures {
+        let tex = OutlineTextures {
             points,
             contours,
             glyphs,
@@ -596,7 +618,14 @@ impl MultiOutlineGlyphPayload {
             glyphs_rows,
             total_advance: self.total_advance,
             glyph_count: self.glyphs.len(),
+        };
+        // every payload `new` accepts makes textures the one check accepts (the round-trip tests run it in
+        // release too)
+        #[cfg(debug_assertions)]
+        if let Err(e) = check_texture_parts(&tex.clone().into_parts()) {
+            panic!("to_textures made textures the check refuses: {e}");
         }
+        tex
     }
 }
 
@@ -677,6 +706,378 @@ impl OutlineTextures {
     #[must_use]
     pub fn byte_len(&self) -> usize {
         4 * (self.points.len() + self.contours.len() + self.glyphs.len())
+    }
+}
+
+/// The parts of an [`OutlineTextures`], moved out by [`OutlineTextures::into_parts`] and back in by
+/// [`OutlineTextures::from_parts`] (by value, nothing is copied): what a reader that got the three textures as
+/// bytes (another thread, a buffer) holds before the textures are checked
+///
+/// The fields are public so a reader can build the parts from its own bytes; a field added later is a breaking
+/// change (a new minor version before 1.0). The draw's instance count is [`OutlineTextures::glyph_count`]: a
+/// reader keeps no count of its own
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineTextureParts {
+    /// `uOutlinePoints`, RGBA32F, `W x points_rows` texels
+    pub points: Vec<f32>,
+    /// `uOutlineContours`, RG32I, `W x contours_rows` texels
+    pub contours: Vec<i32>,
+    /// `uOutlineGlyphs`, RGBA32F, `W x glyphs_rows` texels
+    pub glyphs: Vec<f32>,
+    /// rows of `uOutlinePoints`
+    pub points_rows: usize,
+    /// rows of `uOutlineContours`
+    pub contours_rows: usize,
+    /// rows of `uOutlineGlyphs`
+    pub glyphs_rows: usize,
+    /// the text's advance (`uTotalAdvance`), em
+    pub total_advance: f32,
+    /// the glyphs of the text (instances of the draw)
+    pub glyph_count: usize,
+}
+
+/// Why [`OutlineTextures::from_parts`] refused the parts: they are not the textures
+/// [`MultiOutlineGlyphPayload::to_textures`] makes, so a shader or [`texture_reference`] reading them could
+/// leave the data or loop without bound
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum OutlineTextureError {
+    /// A texture of no rows, more than [`OUTLINE_TEXTURE_MAX_ROWS`], or one whose size overflows
+    Rows {
+        /// the texture
+        which: TextureKind,
+        /// its rows
+        rows: usize,
+    },
+    /// A texture's values are not `rows x W x channels`
+    Length {
+        /// the texture
+        which: TextureKind,
+        /// values given
+        len: usize,
+        /// values its rows hold
+        want: usize,
+    },
+    /// Not the fewest rows that hold the text (the pack writes the fewest, at least 1)
+    RowsNotFewest {
+        /// the texture
+        which: TextureKind,
+        /// its rows
+        rows: usize,
+        /// the fewest that hold the text
+        want: usize,
+    },
+    /// No glyph, or more glyphs than `uOutlineGlyphs` holds
+    GlyphCount {
+        /// glyphs given
+        count: usize,
+        /// texels of `uOutlineGlyphs`
+        capacity: usize,
+    },
+    /// The text's advance is not finite and above 0 (the shaders divide by it)
+    TotalAdvance(f32),
+    /// A glyph's first contour or contour count is not a whole number in `0..2^23` (exact in f32)
+    GlyphField {
+        /// the glyph
+        glyph: usize,
+        /// the value read
+        value: f32,
+    },
+    /// A glyph's first contour is not where the glyphs before it end (contours overlap, run backwards or
+    /// leave a gap)
+    GlyphLayout {
+        /// the glyph
+        glyph: usize,
+        /// its first contour
+        first: f32,
+        /// where the glyphs before it end
+        want: usize,
+    },
+    /// A glyph's contours go past `uOutlineContours`
+    GlyphOutOfContours {
+        /// the glyph
+        glyph: usize,
+        /// the end of its contours
+        end: u64,
+        /// texels of `uOutlineContours`
+        capacity: usize,
+    },
+    /// A contour's first point is not where the contours before it end, or its point count is negative
+    ContourLayout {
+        /// the contour
+        contour: usize,
+        /// its first point
+        first: i32,
+        /// its point count
+        count: i32,
+        /// where the contours before it end
+        want: u64,
+    },
+    /// A contour's points go past `uOutlinePoints`
+    ContourOutOfPoints {
+        /// the contour
+        contour: usize,
+        /// the end of its points
+        end: u64,
+        /// points `uOutlinePoints` holds
+        capacity: usize,
+    },
+    /// A value the text uses is not finite (a point's coordinate, a glyph's advance or offset)
+    NonFinite {
+        /// the texture
+        which: TextureKind,
+        /// the value's index in the texture's data
+        index: usize,
+    },
+    /// A value the text does not use is not 0 (the pack leaves the rest of the last row 0)
+    Padding {
+        /// the texture
+        which: TextureKind,
+        /// the value's index in the texture's data
+        index: usize,
+    },
+}
+
+impl core::fmt::Display for OutlineTextureError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Rows { which, rows } => write!(f, "the {which} texture has {rows} rows"),
+            Self::Length { which, len, want } => {
+                write!(f, "the {which} texture has {len} values, its rows hold {want}")
+            }
+            Self::RowsNotFewest { which, rows, want } => {
+                write!(f, "the {which} texture has {rows} rows, the text needs {want}")
+            }
+            Self::GlyphCount { count, capacity } => {
+                write!(f, "{count} glyphs, the glyphs texture holds {capacity}")
+            }
+            Self::TotalAdvance(v) => write!(f, "the text's advance is {v}"),
+            Self::GlyphField { glyph, value } => {
+                write!(f, "glyph {glyph} holds {value} where a contour index or count goes")
+            }
+            Self::GlyphLayout { glyph, first, want } => {
+                write!(f, "glyph {glyph} starts at contour {first}, the glyphs before it end at {want}")
+            }
+            Self::GlyphOutOfContours { glyph, end, capacity } => {
+                write!(f, "glyph {glyph}'s contours end at {end}, the contours texture holds {capacity}")
+            }
+            Self::ContourLayout { contour, first, count, want } => write!(
+                f,
+                "contour {contour} starts at point {first} with {count} points, the contours before it end at {want}"
+            ),
+            Self::ContourOutOfPoints { contour, end, capacity } => {
+                write!(f, "contour {contour}'s points end at {end}, the points texture holds {capacity}")
+            }
+            Self::NonFinite { which, index } => {
+                write!(f, "value {index} of the {which} texture is not finite")
+            }
+            Self::Padding { which, index } => {
+                write!(f, "value {index} of the {which} texture is past the text and not 0")
+            }
+        }
+    }
+}
+
+impl core::error::Error for OutlineTextureError {}
+
+/// The text's advance: finite and above 0 (the shaders divide by it)
+fn check_total_advance(v: f32) -> Result<(), OutlineTextureError> {
+    if v.is_finite() && v > 0.0 {
+        Ok(())
+    } else {
+        Err(OutlineTextureError::TotalAdvance(v))
+    }
+}
+
+/// A value the text uses, at `index` of `which`: finite
+fn check_finite(which: TextureKind, index: usize, v: f32) -> Result<(), OutlineTextureError> {
+    if v.is_finite() {
+        Ok(())
+    } else {
+        Err(OutlineTextureError::NonFinite { which, index })
+    }
+}
+
+/// The values a texture of `rows` rows holds, `channels` a texel
+fn texture_values(
+    which: TextureKind,
+    rows: usize,
+    channels: usize,
+) -> Result<usize, OutlineTextureError> {
+    if rows == 0 || rows > OUTLINE_TEXTURE_MAX_ROWS {
+        return Err(OutlineTextureError::Rows { which, rows });
+    }
+    // rows <= 2048 bounds the product by 2048 x 2048 x 4, so a row count that would overflow it (usize::MAX)
+    // is refused by the range above, before any multiplication
+    Ok(rows * OUTLINE_TEXTURE_WIDTH * channels)
+}
+
+/// The one check of the textures' invariants: the parts are exactly what
+/// [`MultiOutlineGlyphPayload::to_textures`] writes for some text (glyph by glyph in order, each glyph's
+/// contours and each contour's points right after the ones before, the fewest rows, the rest 0), with a
+/// finite advance above 0 and finite values
+///
+/// # Errors
+/// The first [`OutlineTextureError`] found
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "glyph fields are checked whole and in 0..2^23 before the casts; counts are checked non-negative"
+)]
+pub fn check_texture_parts(p: &OutlineTextureParts) -> Result<(), OutlineTextureError> {
+    use OutlineTextureError as E;
+    let w = OUTLINE_TEXTURE_WIDTH;
+    let wants = [
+        (TextureKind::Points, p.points_rows, 4, p.points.len()),
+        (TextureKind::Contours, p.contours_rows, 2, p.contours.len()),
+        (TextureKind::Glyphs, p.glyphs_rows, 4, p.glyphs.len()),
+    ];
+    for (which, rows, channels, len) in wants {
+        let want = texture_values(which, rows, channels)?;
+        if len != want {
+            return Err(E::Length { which, len, want });
+        }
+    }
+    let glyph_capacity = p.glyphs_rows * w;
+    if p.glyph_count == 0 || p.glyph_count > glyph_capacity {
+        return Err(E::GlyphCount {
+            count: p.glyph_count,
+            capacity: glyph_capacity,
+        });
+    }
+    check_total_advance(p.total_advance)?;
+    // 2^23: the largest whole number range exact in f32
+    const EXACT: f32 = 8_388_608.0;
+    let whole = |v: f32| v.is_finite() && (0.0..EXACT).contains(&v) && (v as u32) as f32 == v;
+    let contour_capacity = p.contours_rows * w;
+    let mut contours = 0usize;
+    for g in 0..p.glyph_count {
+        let t = &p.glyphs[g * 4..g * 4 + 4];
+        for (k, &v) in t[..2].iter().enumerate() {
+            check_finite(TextureKind::Glyphs, g * 4 + k, v)?;
+        }
+        for v in [t[2], t[3]] {
+            if !whole(v) {
+                return Err(E::GlyphField { glyph: g, value: v });
+            }
+        }
+        if t[2] as usize != contours {
+            return Err(E::GlyphLayout {
+                glyph: g,
+                first: t[2],
+                want: contours,
+            });
+        }
+        let end = contours as u64 + t[3] as u64;
+        if end > contour_capacity as u64 {
+            return Err(E::GlyphOutOfContours {
+                glyph: g,
+                end,
+                capacity: contour_capacity,
+            });
+        }
+        contours = end as usize;
+    }
+    let point_capacity = p.points_rows * w * 2;
+    let mut points = 0u64;
+    for c in 0..contours {
+        let (first, count) = (p.contours[c * 2], p.contours[c * 2 + 1]);
+        if count < 0 || i64::from(first) != points as i64 {
+            return Err(E::ContourLayout {
+                contour: c,
+                first,
+                count,
+                want: points,
+            });
+        }
+        let end = points + count as u64;
+        if end > point_capacity as u64 {
+            return Err(E::ContourOutOfPoints {
+                contour: c,
+                end,
+                capacity: point_capacity,
+            });
+        }
+        points = end;
+    }
+    let points = points as usize;
+    for (k, &v) in p.points[..points * 2].iter().enumerate() {
+        check_finite(TextureKind::Points, k, v)?;
+    }
+    let fewest = [
+        (
+            TextureKind::Points,
+            p.points_rows,
+            points.div_ceil(2 * w).max(1),
+        ),
+        (
+            TextureKind::Contours,
+            p.contours_rows,
+            contours.div_ceil(w).max(1),
+        ),
+        (
+            TextureKind::Glyphs,
+            p.glyphs_rows,
+            p.glyph_count.div_ceil(w).max(1),
+        ),
+    ];
+    for (which, rows, want) in fewest {
+        if rows != want {
+            return Err(E::RowsNotFewest { which, rows, want });
+        }
+    }
+    for (which, data, used) in [
+        (TextureKind::Points, &p.points, points * 2),
+        (TextureKind::Glyphs, &p.glyphs, p.glyph_count * 4),
+    ] {
+        if let Some(k) = data[used..].iter().position(|v| v.to_bits() != 0) {
+            return Err(E::Padding {
+                which,
+                index: used + k,
+            });
+        }
+    }
+    if let Some(k) = p.contours[contours * 2..].iter().position(|&v| v != 0) {
+        return Err(E::Padding {
+            which: TextureKind::Contours,
+            index: contours * 2 + k,
+        });
+    }
+    Ok(())
+}
+
+impl OutlineTextures {
+    /// The textures' parts, moved out (nothing is copied)
+    #[must_use]
+    pub fn into_parts(self) -> OutlineTextureParts {
+        OutlineTextureParts {
+            points: self.points,
+            contours: self.contours,
+            glyphs: self.glyphs,
+            points_rows: self.points_rows,
+            contours_rows: self.contours_rows,
+            glyphs_rows: self.glyphs_rows,
+            total_advance: self.total_advance,
+            glyph_count: self.glyph_count,
+        }
+    }
+
+    /// The textures from their parts, moved in (nothing is copied) once [`check_texture_parts`] passes
+    ///
+    /// # Errors
+    /// The first [`OutlineTextureError`] the check finds
+    pub fn from_parts(parts: OutlineTextureParts) -> Result<Self, OutlineTextureError> {
+        check_texture_parts(&parts)?;
+        Ok(Self {
+            points: parts.points,
+            contours: parts.contours,
+            glyphs: parts.glyphs,
+            points_rows: parts.points_rows,
+            contours_rows: parts.contours_rows,
+            glyphs_rows: parts.glyphs_rows,
+            total_advance: parts.total_advance,
+            glyph_count: parts.glyph_count,
+        })
     }
 }
 

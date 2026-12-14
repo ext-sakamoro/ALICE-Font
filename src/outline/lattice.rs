@@ -104,6 +104,7 @@ pub const LATTICE_MAX_SUBDIVISION: usize = 16;
 
 /// Why a lattice was refused
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum LatticeError {
     /// `n` is not in `2..=LATTICE_MAX_NODES_PER_SIDE`
     NodesPerSide(usize),

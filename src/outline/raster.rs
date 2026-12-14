@@ -53,6 +53,7 @@ pub const RASTER_MAX_CONTOURS: usize = 256;
 
 /// Why [`rasterize`] refused an outline
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RasterizeError {
     /// A coordinate is NaN or infinite
     NonFinite {

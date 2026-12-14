@@ -233,6 +233,10 @@ fn multi_outline_bytes(lookup: impl Fn(char) -> Option<OutlineGlyph>) -> Vec<u8>
     let payload =
         pack_outline_string(&"xy".repeat(MULTI_OUTLINE_PAIRS), lookup).expect("the text packs");
     let tex = payload.to_textures();
+    // the textures go out into their parts and back unchanged (the check accepts what the pack writes)
+    let back = alice_font::outline::OutlineTextures::from_parts(tex.clone().into_parts())
+        .expect("the pack's textures pass the check");
+    assert_eq!(back, tex, "the textures round-trip through their parts");
     assert_eq!(
         tex.points_rows(),
         2,

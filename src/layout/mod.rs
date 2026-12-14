@@ -178,6 +178,7 @@ pub struct Paragraph {
 
 /// What [`layout`] refuses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LayoutError {
     /// The style of the span holding `ch` has no glyph for it
     UnknownGlyph { ch: char, src: u32 },

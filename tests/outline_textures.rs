@@ -23,8 +23,9 @@
 use alice_font::glyph::GLYPH_SDF_SIZE;
 use alice_font::outline::{
     pack_outline_string, rasterize, texture_reference, MultiOutlineGlyphPayload, OutlineGlyph,
-    OutlineGlyphLayout, OutlinePackError, TextureKind, OUTLINE_TEXTURE_MAX_CONTOURS,
-    OUTLINE_TEXTURE_MAX_GLYPHS, OUTLINE_TEXTURE_MAX_POINTS, OUTLINE_TEXTURE_WIDTH, TILE_EM_BOTTOM,
+    OutlineGlyphLayout, OutlinePackError, OutlineTextureError, OutlineTextureParts,
+    OutlineTextures, TextureKind, OUTLINE_TEXTURE_MAX_CONTOURS, OUTLINE_TEXTURE_MAX_GLYPHS,
+    OUTLINE_TEXTURE_MAX_POINTS, OUTLINE_TEXTURE_MAX_ROWS, OUTLINE_TEXTURE_WIDTH, TILE_EM_BOTTOM,
     TILE_EM_LEFT, TILE_EM_RIGHT, TILE_EM_TOP,
 };
 
@@ -340,4 +341,350 @@ fn no_glyph_is_still_named() {
         pack_outline_string("abc", |_| None).map(|p| p.glyph_count()),
         Err(OutlinePackError::NoGlyph)
     );
+}
+
+/// The textures of `payload` moved out into their parts and back in: the check accepts what the pack writes
+/// and gives the same textures (nothing copied, nothing changed)
+fn round_trips(payload: &MultiOutlineGlyphPayload) {
+    let tex = payload.to_textures();
+    let parts = tex.clone().into_parts();
+    let back = OutlineTextures::from_parts(parts).expect("the pack's textures pass the check");
+    assert_eq!(back, tex);
+}
+
+/// Every text of this suite (and the golden text of `semantics_golden`) goes out into its parts and back
+/// unchanged: the check and the pack agree on every layout the parity tests draw
+#[test]
+fn every_parity_text_round_trips_through_its_parts() {
+    let mut sets: Vec<Vec<OutlineGlyph>> = vec![
+        vec![
+            synthetic('a', 40, 2),
+            synthetic('鰯', 410, 9),
+            synthetic('☃', 1510, 26),
+            synthetic('䯂', 564, 25),
+        ],
+        vec![
+            synthetic('☃', 1510, 26),
+            synthetic('☃', 1510, 26),
+            synthetic('☃', 1510, 26),
+            synthetic('鰯', 410, 9),
+        ],
+        (0..90).map(|_| synthetic('䯂', 100, 25)).collect(),
+    ];
+    for (points, contours) in [
+        (3usize, 1usize),
+        (4096, 4),
+        (4097, 4),
+        (8192, 30),
+        (8193, 30),
+    ] {
+        sets.push(vec![synthetic('x', points, contours)]);
+    }
+    let mut compared = 0;
+    for set in &sets {
+        round_trips(&text_of(set));
+        compared += 1;
+    }
+    println!("{compared} texts round-tripped through their parts");
+    assert_eq!(compared, 8, "a text set was dropped");
+}
+
+/// `into_parts` and `from_parts` move the three arrays, they do not copy them
+#[test]
+fn parts_move_without_a_copy() {
+    let tex = text_of(&[synthetic('a', 40, 2)]).to_textures();
+    let at = (
+        tex.points().as_ptr(),
+        tex.contours().as_ptr(),
+        tex.glyphs().as_ptr(),
+    );
+    let parts = tex.into_parts();
+    assert_eq!(
+        (
+            parts.points.as_ptr(),
+            parts.contours.as_ptr(),
+            parts.glyphs.as_ptr()
+        ),
+        at
+    );
+    let back = OutlineTextures::from_parts(parts).expect("valid");
+    assert_eq!(
+        (
+            back.points().as_ptr(),
+            back.contours().as_ptr(),
+            back.glyphs().as_ptr()
+        ),
+        at
+    );
+}
+
+/// The parts of a two-glyph text: glyph 0 has contours 0..2 (points 0..40), glyph 1 contours 2..5
+/// (points 40..52)
+fn two_glyph_parts() -> OutlineTextureParts {
+    text_of(&[synthetic('a', 40, 2), synthetic('b', 12, 3)])
+        .to_textures()
+        .into_parts()
+}
+
+/// `edit` applied to the two-glyph parts is refused with `want`
+fn refused(edit: impl FnOnce(&mut OutlineTextureParts), want: OutlineTextureError) {
+    let mut p = two_glyph_parts();
+    edit(&mut p);
+    let got = OutlineTextures::from_parts(p).map(|_| ());
+    assert_eq!(got, Err(want));
+}
+
+const W: usize = OUTLINE_TEXTURE_WIDTH;
+
+#[test]
+fn a_texture_of_the_wrong_length_is_refused() {
+    refused(
+        |p| {
+            p.points.pop();
+        },
+        OutlineTextureError::Length {
+            which: TextureKind::Points,
+            len: W * 4 - 1,
+            want: W * 4,
+        },
+    );
+    refused(
+        |p| p.contours.push(0),
+        OutlineTextureError::Length {
+            which: TextureKind::Contours,
+            len: W * 2 + 1,
+            want: W * 2,
+        },
+    );
+    refused(
+        |p| {
+            p.glyphs.pop();
+        },
+        OutlineTextureError::Length {
+            which: TextureKind::Glyphs,
+            len: W * 4 - 1,
+            want: W * 4,
+        },
+    );
+}
+
+#[test]
+fn rows_out_of_range_are_refused_before_their_size_is_computed() {
+    for rows in [
+        0,
+        OUTLINE_TEXTURE_MAX_ROWS + 1,
+        usize::MAX / W + 1,
+        usize::MAX,
+    ] {
+        refused(
+            |p| p.points_rows = rows,
+            OutlineTextureError::Rows {
+                which: TextureKind::Points,
+                rows,
+            },
+        );
+    }
+}
+
+#[test]
+fn rows_past_the_fewest_are_refused() {
+    refused(
+        |p| {
+            p.contours_rows = 2;
+            p.contours.resize(2 * W * 2, 0);
+        },
+        OutlineTextureError::RowsNotFewest {
+            which: TextureKind::Contours,
+            rows: 2,
+            want: 1,
+        },
+    );
+}
+
+#[test]
+fn a_glyph_count_of_0_or_past_the_texture_is_refused() {
+    for count in [0, W + 1] {
+        refused(
+            |p| p.glyph_count = count,
+            OutlineTextureError::GlyphCount { count, capacity: W },
+        );
+    }
+}
+
+#[test]
+fn a_text_advance_not_finite_and_above_0_is_refused() {
+    for v in [0.0f32, -1.0, f32::INFINITY] {
+        refused(
+            |p| p.total_advance = v,
+            OutlineTextureError::TotalAdvance(v),
+        );
+    }
+    let mut p = two_glyph_parts();
+    p.total_advance = f32::NAN;
+    assert!(matches!(
+        OutlineTextures::from_parts(p),
+        Err(OutlineTextureError::TotalAdvance(v)) if v.is_nan()
+    ));
+}
+
+/// A glyph's contour count of 2^23 or more (not exact in f32), negative or fractional is refused
+#[test]
+fn a_glyph_count_field_not_a_whole_number_below_2_pow_23_is_refused() {
+    for value in [8_388_608.0f32, 1.0e9, -1.0, 1.5] {
+        refused(
+            |p| p.glyphs[4 + 3] = value,
+            OutlineTextureError::GlyphField { glyph: 1, value },
+        );
+    }
+}
+
+/// Glyph 1 must start where glyph 0 ends (contour 2): overlap, reverse and gap are refused
+#[test]
+fn a_glyph_not_starting_where_the_one_before_ends_is_refused() {
+    for first in [1.0f32, 0.0, 3.0] {
+        refused(
+            |p| p.glyphs[4 + 2] = first,
+            OutlineTextureError::GlyphLayout {
+                glyph: 1,
+                first,
+                want: 2,
+            },
+        );
+    }
+}
+
+#[test]
+fn a_glyph_past_the_contours_texture_is_refused() {
+    refused(
+        |p| p.glyphs[4 + 3] = W as f32,
+        OutlineTextureError::GlyphOutOfContours {
+            glyph: 1,
+            end: 2 + W as u64,
+            capacity: W,
+        },
+    );
+}
+
+/// Contour 3 must start where contour 2 ends (point 44): overlap, reverse, gap, i32::MAX and a negative
+/// count are refused
+#[test]
+fn a_contour_not_starting_where_the_one_before_ends_is_refused() {
+    for (first, count) in [(43, 4), (0, 4), (45, 4), (i32::MAX, 1), (44, -1)] {
+        refused(
+            |p| {
+                p.contours[3 * 2] = first;
+                p.contours[3 * 2 + 1] = count;
+            },
+            OutlineTextureError::ContourLayout {
+                contour: 3,
+                first,
+                count,
+                want: 44,
+            },
+        );
+    }
+}
+
+#[test]
+fn a_contour_past_the_points_texture_is_refused() {
+    refused(
+        |p| p.contours[4 * 2 + 1] = i32::MAX,
+        OutlineTextureError::ContourOutOfPoints {
+            contour: 4,
+            end: 48 + i32::MAX as u64,
+            capacity: W * 2,
+        },
+    );
+}
+
+#[test]
+fn a_value_the_text_uses_not_finite_is_refused() {
+    for (which, index) in [
+        (TextureKind::Points, 0usize),
+        (TextureKind::Points, 51 * 2 + 1),
+        (TextureKind::Glyphs, 0),
+        (TextureKind::Glyphs, 4 + 1),
+    ] {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            refused(
+                |p| match which {
+                    TextureKind::Points => p.points[index] = v,
+                    _ => p.glyphs[index] = v,
+                },
+                OutlineTextureError::NonFinite { which, index },
+            );
+        }
+    }
+}
+
+#[test]
+fn a_value_past_the_text_not_0_is_refused() {
+    refused(
+        |p| p.points[52 * 2] = 1.0,
+        OutlineTextureError::Padding {
+            which: TextureKind::Points,
+            index: 52 * 2,
+        },
+    );
+    refused(
+        |p| p.contours[5 * 2 + 1] = 1,
+        OutlineTextureError::Padding {
+            which: TextureKind::Contours,
+            index: 5 * 2 + 1,
+        },
+    );
+    refused(
+        |p| p.glyphs[2 * 4] = -0.0,
+        OutlineTextureError::Padding {
+            which: TextureKind::Glyphs,
+            index: 2 * 4,
+        },
+    );
+}
+
+/// What `from_parts` refuses as a value, `new` refuses too (by the same checks), so every payload it accepts
+/// makes textures that round-trip
+#[test]
+fn new_refuses_the_values_the_textures_cannot_hold() {
+    let a = synthetic('a', 40, 2);
+    let at = |advance: f32, x_offset: f32| OutlineGlyphLayout { x_offset, advance };
+    let new = |glyphs: Vec<OutlineGlyph>, layout, total| {
+        MultiOutlineGlyphPayload::new(glyphs, layout, total).map(|_| ())
+    };
+    let t = |e| Err(OutlinePackError::Textures(e));
+    for v in [0.0f32, -1.0, f32::INFINITY] {
+        assert_eq!(
+            new(vec![a.clone()], vec![at(1.0, 0.0)], v),
+            t(OutlineTextureError::TotalAdvance(v))
+        );
+    }
+    assert_eq!(
+        new(vec![a.clone()], vec![at(f32::INFINITY, 0.0)], 1.0),
+        t(OutlineTextureError::NonFinite {
+            which: TextureKind::Glyphs,
+            index: 0
+        })
+    );
+    assert_eq!(
+        new(
+            vec![a.clone(), a.clone()],
+            vec![at(1.0, 0.0), at(1.0, f32::NAN)],
+            2.0
+        ),
+        t(OutlineTextureError::NonFinite {
+            which: TextureKind::Glyphs,
+            index: 5
+        })
+    );
+    let mut bad = a.clone();
+    bad.contours[1][3][1] = f32::NAN;
+    let index = (bad.contours[0].len() + 3) * 2 + 1;
+    assert_eq!(
+        new(vec![bad], vec![at(1.0, 0.0)], 1.0),
+        t(OutlineTextureError::NonFinite {
+            which: TextureKind::Points,
+            index
+        })
+    );
+    assert!(new(vec![a], vec![at(1.0, 0.0)], 1.0).is_ok());
 }

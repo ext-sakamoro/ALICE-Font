@@ -12,6 +12,19 @@ All notable changes to ALICE-Font will be documented in this file.
 - CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
+### 破壊的変更 (0.11.0)
+
+版: `alice-font` 0.10.0 → 0.11.0
+
+- **Added:** `OutlineTextures::into_parts` / `OutlineTextures::from_parts` と `OutlineTextureParts` (3 枚の配列、各行数、`total_advance`、`glyph_count`) 別 thread や buffer から受け取った texture の byte を、値渡しで (配列を複写せず) texture に戻す 戻す前に `check_texture_parts` が 1 か所で検める: 行数 (1..=2048)、配列の長さ (行数 × 2048 × channel)、字の数、`total_advance` が有限かつ 0 より大きい、字の (最初の輪郭, 輪郭数) が 2^23 未満の整数で前の字の終わりから始まり輪郭の texture に収まる、輪郭の (最初の点, 点数) が前の輪郭の終わりから始まり点の texture に収まる、字が使う値が有限、行数が最少、text の外の値が 0 (`to_textures` が書く配置だけを受け、重なり・逆順・隙間は `GlyphLayout` / `ContourLayout` で拒否) 拒否は `OutlineTextureError` で名指し
+- **Breaking:** `MultiOutlineGlyphPayload::new` (と `pack_outline_string`) は、texture が持てない値を同じ検査で拒否する: `total_advance` が有限かつ 0 より大きくない (shader は `uTotalAdvance` で割る)、点の座標・字の advance・x offset が有限でない ⇒ `OutlinePackError::Textures(OutlineTextureError)` これで `new` が受けた payload の texture は必ず `from_parts` を通る (`to_textures` は debug build で同じ検査を assert する)
+- **Breaking:** 公開の error enum 10 個 (`OutlinePackError` / `OutlineTextureError` / `LatticeError` / `RasterizeError` / `SfntGlyphError` / `GlyphError` / `KanjiError` / `LayoutError` / `StampError` / `IdsParseError`) に `#[non_exhaustive]` を付けた 以後の variant の追加は破壊的変更にならない 利用側の網羅的な `match` には `_` の腕が要る `OutlinePackError` は `Eq` を外した (`OutlineTextureError` が f32 を持つため、`PartialEq` は残る)
+- `OutlineTextureParts` の field は公開 field を足すと破壊的変更 (0.x の minor) draw の instance 数は `OutlineTextures::glyph_count()` からだけ取る
+- 試験: parity の全 text (`tests/outline_textures.rs` の 8 text、`semantics_golden` の text、`examples/outline_texture_parity` と `examples/lattice_texture_parity` の text) が parts を経て同じ値に戻る / 検査ごとの拒否 / 配列が複写されない (pointer が同じ) / `new` が拒否する値
+- fuzz: `fuzz_outline_texture_parts` (小さな text の texture か 0 から始め、行数・長さ・数・値を任意に変えて `from_parts` に渡す 通った物は全字を `texture_reference::signed_distance` で読み NaN にならず、parts を経て同じ値に戻る) crash で job が落ちる
+- `FONT_SEMANTICS_CHECKED_AT` を 0.11.0 にした (記録 bit と `FONT_SEMANTICS_ID` は不変)
+- 移行 (利用側): `alice-font` の要求を `0.11` に上げる 自分の error enum の網羅的な `match` に `_` を足す `OutlinePackError` を `Eq` で使っていた所は `PartialEq` にする
+
 ### 破壊的変更 (0.10.0)
 
 版: `alice-font` 0.9.0 → 0.10.0

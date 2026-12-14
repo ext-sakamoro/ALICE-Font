@@ -15,6 +15,7 @@ pub mod cjk_strokes;
 /// Why a public glyph function has no glyph for a character (none of them draws a placeholder
 /// box or returns an empty field instead)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GlyphError {
     /// Outside every block the generators cover
     Unsupported(char),

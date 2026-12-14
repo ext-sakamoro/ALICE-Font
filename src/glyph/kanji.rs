@@ -46,6 +46,7 @@ impl Bbox {
 
 /// Why a kanji has no skeleton
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KanjiError {
     /// Not in [`crate::cjk::ids_db::KANJI_DB`]
     NotRegistered(char),

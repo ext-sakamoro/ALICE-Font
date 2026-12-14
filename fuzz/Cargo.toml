@@ -46,6 +46,14 @@ name = "fuzz_dsl_lookup"
 path = "fuzz_targets/fuzz_dsl_lookup.rs"
 doc = false
 
+# OutlineTextures::from_parts on arbitrary parts (from a small text's textures or zeros, then arbitrary edits):
+# what passes the check is read by texture_reference without a panic or a NaN and round-trips; a crash fails
+# the job
+[[bin]]
+name = "fuzz_outline_texture_parts"
+path = "fuzz_targets/fuzz_outline_texture_parts.rs"
+doc = false
+
 [workspace]
 members = ["."]
 

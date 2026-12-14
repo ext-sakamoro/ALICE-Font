@@ -16,6 +16,7 @@ pub const FLATTEN_STEPS: usize = 8;
 
 /// Why [`SfntGlyphs`] built no field
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum SfntGlyphError {
     /// The bytes are not a font this reader reads
     Parse(alice_sfnt::Error),

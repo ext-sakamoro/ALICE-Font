@@ -76,6 +76,7 @@ jobs:
           - fuzz_glyph_render
           - fuzz_dsl_lookup
           - fuzz_sfnt_font
+          - fuzz_outline_texture_parts
     steps:
       - uses: actions/checkout@v5
 
@@ -107,11 +108,11 @@ jobs:
           fi
           echo "seconds=$DURATION" >> "$GITHUB_OUTPUT"
 
-      # run は informational: crash 発見は block せず artifact で triage (fuzz_sfnt_font は crash で失敗する)
+      # run は informational: crash 発見は block せず artifact で triage (fuzz_sfnt_font と fuzz_outline_texture_parts は crash で失敗する)
       # seeds/<target>/ があれば corpus に足す (書き込みは corpus/<target>/ だけ)
       - name: Run fuzz target (time-boxed)
         id: run
-        continue-on-error: ${{ matrix.target != 'fuzz_sfnt_font' }}
+        continue-on-error: ${{ matrix.target != 'fuzz_sfnt_font' && matrix.target != 'fuzz_outline_texture_parts' }}
         run: |
           cd fuzz
           corpus="corpus/${{ matrix.target }}"

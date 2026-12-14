@@ -101,6 +101,14 @@ fn main() {
     })
     .expect("the parity text packs");
     let tex = payload.to_textures();
+    // the textures go out into their parts and back unchanged (the check accepts what the pack writes)
+    let back = alice_font::outline::OutlineTextures::from_parts(tex.clone().into_parts())
+        .expect("the pack's textures pass the check");
+    assert_eq!(back, tex, "the textures round-trip through their parts");
+    println!(
+        "round-trip: {} glyphs, textures equal after into_parts / from_parts",
+        tex.glyph_count()
+    );
     assert!(
         tex.points_rows() >= 3 && tex.contours_rows() >= 2,
         "the text spans rows"

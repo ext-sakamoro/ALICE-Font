@@ -35,6 +35,7 @@ pub enum Ids {
 
 /// IDS パースエラー。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IdsParseError {
     /// 空入力。
     Empty,
