@@ -123,6 +123,7 @@ path dep のみ (alice-sdf は crates.io 未公開)、`Cargo.toml` で `features
 - **S6.3.3 完了** — polygon outline shader path (v0.6.0-v0.6.7):
   - Winding-number test in fragment shader, reading the outline from three data textures (`texelFetch` only)
   - No per-glyph point or contour limit (0.10.0); one instanced draw per text; a text past the texture limits is refused at packing, never cut
+  - Bytes uploaded for a text: pixel textures 0 B; outline data 163,840 B for the 7-glyph, 10,400-point text of `examples/outline_texture_parity` (measured; the rows a text needs, 32 KiB a row of points or glyphs, 16 KiB a row of contours)
   - Aspect-preserving canvas fit + descender Y padding (0.15 em)
   - L0/L1 分離: L0 = shader path only, L1 (outline provider) = BIZ UDPGothic
     outline data provider (JIS X 0208 Level 1, 3,344 chars)

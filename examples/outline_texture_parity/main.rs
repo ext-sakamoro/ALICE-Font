@@ -9,15 +9,21 @@
 //! `uOutlineContours`, the ring's first contour past 2,048 and its first point past 4,096) with
 //! [`MULTI_OUTLINE_VERT_GLSL`] / [`MULTI_OUTLINE_FRAG_GLSL`], reads the pixels back and compares each with the
 //! coverage the CPU computes from the same textures ([`texture_reference::signed_distance`]) at the same pixel
-//! centre by the shader's expressions. The page logs one line, `parity: pixels P, edge E, off-by-1 A, worse W`, and
-//! the run passes when `W = 0` and `E > 0` (pixels with a coverage strictly between 0 and 1 were compared).
+//! centre by the shader's expressions. The page logs one line, `parity: pixels P, edge E, off-by-1 A, worse W,
+//! PASS|FAIL`, and passes when `W = 0` and `E > 0` (pixels with a coverage strictly between 0 and 1 were compared).
+//! `run.mjs` loads the page as written (must PASS) and once per mutant the page carries (`?mutant=y0`, `w-1`,
+//! `w+1`, `min-default`, `min-linear`: each must FAIL; `vert-lowp`: reported, red only where lowp is honoured).
 //!
 //! The tolerance, derived before the run: the page draws white on black without blending, so the red channel is
 //! the coverage `c` quantized to 8 bits, `round(255 c)` on both sides. `c = 1 - smoothstep(-a, a, d)` with
 //! `a = 0.004` em has slope at most `0.75 / a` = 187.5 per em. The GPU and the CPU compute `d` from the same f32
-//! points by the same expressions; what may differ is rounding in the pixel's glyph point (a few f32 ulp of values
-//! near 1, below 1e-6 em) and in `length` / `sqrt` (a few ulp of `d` below 1 em, below 1e-6 em), so
-//! `|Δc| <= 187.5 * 2e-6 = 3.75e-4`, below one 8-bit step (1 / 255 = 3.9e-3). Two values whose real difference is
+//! points by the same expressions; what may differ is rounding in the pixel's glyph point and in `length` /
+//! `sqrt`. The largest term is the pixel's x in em, `x_em = (nx / sx + 1) * 0.5 * total_advance`: `nx` and the
+//! sum carry a few f32 roundings of values at most 2 (GLSL ES allows 2.5 ulp for a divide), about 1.2e-6 in
+//! normalised units, which the factor `0.5 * total_advance` (3.5 for the 7 em text) turns into about 4.2e-6 em
+//! per side; `v` is smaller (the em box is 1.3 em high) and the distance adds a few ulp of values below 1 em
+//! (below 1e-6 em). Both sides together: `|Δd| <= 2 * (4.2e-6 + 1e-6) = 1.04e-5` em, so
+//! `|Δc| <= 187.5 * 1.04e-5 = 1.95e-3`, below one 8-bit step (1 / 255 = 3.9e-3). Two values whose real difference is
 //! below one step round to levels at most 1 apart, so the allowed difference is 1 level and any pixel 2 or more
 //! levels apart is a failure.
 //!
@@ -169,11 +175,12 @@ fn main() {
         .unwrap_or_else(|e| panic!("failed to write {out_path}: {e}"));
     let edge = expected.iter().filter(|&&e| e > 0 && e < 255).count();
     println!(
-        "wrote {out_path}: {w}x{h} px, {} glyphs, {} points in {} rows, {} contours in {} rows, {edge} edge pixels expected",
+        "wrote {out_path}: {w}x{h} px, {} glyphs, {} points in {} rows, {} contours in {} rows, {edge} edge pixels expected, outline data {} bytes, pixel textures 0 bytes",
         payload.glyph_count(),
         payload.total_points(),
         tex.points_rows(),
         payload.contour_count(),
-        tex.contours_rows()
+        tex.contours_rows(),
+        tex.byte_len()
     );
 }

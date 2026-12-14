@@ -16,14 +16,38 @@ const canvas = document.getElementById("c");
 const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false });
 function fail(msg) { console.error("parity: " + msg); throw new Error(msg); }
 if (!gl) fail("no webgl2");
+// `?mutant=` draws a deliberately wrong addressing or sampling, which the comparison must refuse (run.mjs
+// requires FAIL): `y0` drops the row of every texel address, `w-1` / `w+1` give the shaders a wrong texture
+// width, `min-default` leaves MIN_FILTER at its default (mipmapped, so the textures are incomplete) and
+// `min-linear` sets LINEAR (float and integer textures without filtering support are incomplete).
+// `vert-lowp` declares the vertex stage's glyph sampler without a precision (lowp by default there); it is
+// red only on a back end that honours lowp, so run.mjs reports it without requiring a result.
+const MUTANT = new URLSearchParams(location.search).get("mutant") || "";
+const MUTANTS = ["", "y0", "w-1", "w+1", "min-default", "min-linear", "vert-lowp"];
+if (!MUTANTS.includes(MUTANT)) fail(`unknown mutant ${MUTANT}`);
+function once(src, from, to) {
+  if (src.split(from).length !== 2) fail(`"${from}" is not in the shader once`);
+  return src.replace(from, to);
+}
+const WIDTH_LINE = "const int OUTLINE_WIDTH = " + W + ";";
+function shaderSource(id) {
+  let src = document.getElementById(id).textContent.trim();
+  if (MUTANT === "w-1") src = once(src, WIDTH_LINE, "const int OUTLINE_WIDTH = " + (W - 1) + ";");
+  if (MUTANT === "w+1") src = once(src, WIDTH_LINE, "const int OUTLINE_WIDTH = " + (W + 1) + ";");
+  if (MUTANT === "y0" && id === "frag-shader")
+    src = once(src, "return ivec2(i % OUTLINE_WIDTH, i / OUTLINE_WIDTH);", "return ivec2(i % OUTLINE_WIDTH, 0);");
+  if (MUTANT === "vert-lowp" && id === "vert-shader")
+    src = once(src, "uniform highp sampler2D uOutlineGlyphs;", "uniform sampler2D uOutlineGlyphs;");
+  return src;
+}
 function compile(kind, src) {
   const s = gl.createShader(kind); gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) fail("compile: " + gl.getShaderInfoLog(s));
   return s;
 }
 const prog = gl.createProgram();
-gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById("vert-shader").textContent.trim()));
-gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById("frag-shader").textContent.trim()));
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, shaderSource("vert-shader")));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, shaderSource("frag-shader")));
 gl.linkProgram(prog);
 if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) fail("link: " + gl.getProgramInfoLog(prog));
 gl.useProgram(prog);
@@ -35,8 +59,10 @@ gl.enableVertexAttribArray(pos); gl.vertexAttribPointer(pos, 2, gl.FLOAT, false,
 function texture(unit, name, internal, format, type, data, rows) {
   const t = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
-  for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
-                        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+  const params = [[gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]];
+  if (MUTANT === "min-linear") params.push([gl.TEXTURE_MIN_FILTER, gl.LINEAR]);
+  else if (MUTANT !== "min-default") params.push([gl.TEXTURE_MIN_FILTER, gl.NEAREST]);
+  for (const [p, v] of params) gl.texParameteri(gl.TEXTURE_2D, p, v);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.texImage2D(gl.TEXTURE_2D, 0, internal, W, rows, 0, format, type, data);
   gl.uniform1i(gl.getUniformLocation(prog, name), unit);
@@ -68,7 +94,7 @@ for (let i = 0; i < EXPECTED.length; i++) {
   if (d === 1) off1++;
   if (d > 1) { worse++; if (!first) first = ` first at x ${i % canvas.width} y ${Math.floor(i / canvas.width)} gpu ${g} cpu ${e}`; }
 }
-console.info(`parity: pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}${first}`);
+console.info(`parity: ${MUTANT ? "mutant " + MUTANT + ", " : ""}pixels ${EXPECTED.length}, edge ${edge}, off-by-1 ${off1}, worse ${worse}, ${worse === 0 && edge > 0 ? "PASS" : "FAIL"}${first}`);
 </script>
 </body>
 </html>
