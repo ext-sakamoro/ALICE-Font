@@ -95,6 +95,11 @@ name = "outline_texture_parity"
 path = "examples/outline_texture_parity/main.rs"
 required-features = ["serde"]
 
+[[example]]
+name = "lattice_texture_parity"
+path = "examples/lattice_texture_parity/main.rs"
+required-features = ["serde"]
+
 # S6.4 v0.7.0: zero-asset parametric skeleton demo (radicals + IDS → shader)
 [[example]]
 name = "s64_zero_asset_demo"

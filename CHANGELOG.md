@@ -6,6 +6,7 @@ All notable changes to ALICE-Font will be documented in this file.
 
 ### Added
 
+- `examples/lattice_texture_parity`: lattice の shader (輪郭の texture と変位の texture `uDisp` を読む) の描画を、CPU で解いた同じ格子の描画と画素ごとに比べる page を書く 変位の block が texture の 2 行目に折り返す文を含む (既定 `n = 4` で 1 行 341 block の 343 字、`n = 64` で 1 行 2,046 / 2,048 texel の 33 字) CPU 側は変位の texture を読まずに各字の `GlyphLattice` から解くので、block の位置の誤りは画素の差に出る 測定 (SwiftShader): 1/255 を超える差の画素 0 (`n = 4` は edge 4,007 画素、`n = 64` は 2,136 画素) `uLatticePerRow` を +1 / -1 にした変異と、行の項を外した変異は `n = 4` で 59 / 85 / 74 画素、`n = 64` で +1 と行の項が 778 / 829 画素の差で落ちる
 - CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
