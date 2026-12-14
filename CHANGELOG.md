@@ -6,6 +6,7 @@ All notable changes to ALICE-Font will be documented in this file.
 
 ### Added
 
+- CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
 ### 破壊的変更 (0.9.0)

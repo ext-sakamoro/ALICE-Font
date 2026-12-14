@@ -6,7 +6,7 @@
 # Run `--quick` before every push.
 #
 # usage: scripts/preflight.sh [--quick]   (--quick skips the test / bench suites)
-# generator rev cf857ac0bd4f9219cdaa5d89a4ec6a1cbf34ba05
+# generator rev 9027f284f8a48e36922817884f582c05fb2a6321
 set -euo pipefail
 [ -z "${ALICE_PREFLIGHT_RUNNING:-}" ] || { echo "preflight: already running in this process tree (pid ${ALICE_PREFLIGHT_RUNNING}): a step runs this file again" >&2; exit 1; }
 export ALICE_PREFLIGHT_RUNNING=$$
@@ -647,6 +647,21 @@ heavy_slot_tree_mib() {
   heavy_slot_tree_in "$1" "${2:-}" | awk '{ s += $2 } END { printf "%d", s / 1024 }'
 }
 # whether $1 runs (a zombie has ended: a watcher started by the process it watches outlives it until reaped)
+# the cap kill names the process it charges (12-09: a run died at the 8 GiB cap with only
+# `exceeded by 8148 .../Python`, and no line said which test suite that python was): one line with the
+# largest process's own MiB and its whole command line, read before the kill (after it the process is gone), and the
+# short name where ps cannot give the command line
+# (a long one keeps its first and last 200 characters: a runner's suite name is often its last argument)
+heavy_slot_cmdline() {
+  ps -ww -o command= -p "$1" 2>/dev/null |
+    awk 'NR == 1 { if (length($0) > 400) print substr($0, 1, 200) " ... " substr($0, length($0) - 199); else print }'
+}
+heavy_slot_name_top() {
+  local top=$1 cmd
+  cmd=$(heavy_slot_cmdline "${top%% *}") || cmd=""
+  [ -n "$cmd" ] || cmd=$(printf '%s\n' "$top" | cut -d" " -f3-)
+  echo "[heavy-slot] the largest process: pid ${top%% *}, $(printf '%s\n' "$top" | awk '{ printf "%d", $2 / 1024 }') MiB: $cmd" >&2
+}
 heavy_slot_alive() {
   local st
   st=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
@@ -683,10 +698,12 @@ heavy_slot_watch() {
       if [ "$sum" -gt "$peak" ]; then peak=$sum; heavy_slot_note_peak "$peak"; fi
       if [ "$sum" -gt "$cap" ]; then
         top=$(printf '%s\n' "$tree" | sort -k2,2nr | head -1)
+        named=$(heavy_slot_name_top "$top" 2>&1)
         heavy_slot_record_kill "$tree" rss-cap
         # shellcheck disable=SC2046 # one pid per word
         kill -9 $(printf '%s\n' "$tree" | cut -d" " -f1) 2>/dev/null || true
         echo "[heavy-slot] RSS cap $(awk -v c="$cap" 'BEGIN { printf "%g", c / 1024 }')GiB exceeded by ${top%% *} $(printf '%s\n' "$top" | cut -d" " -f3-) (tree $sum MiB, physical footprint)" >&2
+        echo "$named" >&2
         return 137
       fi
       # every held slot's tree (by its holder), the total, the holder of the largest, and the largest of the
@@ -711,10 +728,12 @@ heavy_slot_watch() {
         fi
         if [ -n "$victim" ]; then
           top=$(printf '%s\n' "$victim" | sort -k2,2nr | head -1)
+          named=$(heavy_slot_name_top "$top" 2>&1)
           heavy_slot_record_kill "$victim" rss-total-cap
           # shellcheck disable=SC2046 # one pid per word
           kill -9 $(printf '%s\n' "$victim" | cut -d" " -f1) 2>/dev/null || true
           echo "[heavy-slot] RSS total cap $(awk -v c="$total_cap" 'BEGIN { printf "%g", c / 1024 }')GiB exceeded ($total MiB in $slots slots), killed the largest tree ${top%% *} $(printf '%s\n' "$top" | cut -d" " -f3-) ($largest_sum MiB)" >&2
+          echo "$named" >&2
           [ "$largest" = "${ALICE_HEAVY_SLOT_HELD:-}" ] && return 137
         fi
       fi
@@ -805,6 +824,9 @@ has_toolchain() { grep -q "^$1" <<<"$(rustup toolchain list)"; }
 #   - ci.yml:test:ALICE-Law G11 self-check (the four G11 checks at the pinned revision) (no cargo / grep)
 #   - ci.yml:layout-wasm:Ensure wasm32-wasip1 rust-std is installed (pinned toolchain) (no cargo / grep)
 #   - ci.yml:layout-wasm:Install wasmtime (its `if:` runs on what happened earlier on the runner)
+#   - ci.yml:real-font-join-browser:Ensure wasm32-unknown-unknown rust-std is installed (pinned toolchain) (no cargo / grep)
+#   - ci.yml:real-font-join-browser:Install wasm-bindgen CLI 0.2.129 (crates.io, the crate's own lock file) (its `if:` runs on what happened earlier on the runner)
+#   - ci.yml:real-font-join-browser:Run the page in headless Chromium (playwright's chrome-headless-shell) and check the letter checksum (no cargo / grep)
 #   - ci.yml:pyo3:Clippy (all features, all targets) (needs network / runner-only)
 #   - security-audit.yml:changes:decide (reads AFTER, BEFORE, CREATED, EVENT, FORCED, PR_BASE, PR_HEAD, a value only the runner has)
 #   - security-audit.yml:audit:Install cargo-audit (a tool install, setup)
@@ -862,6 +884,28 @@ step "ci.yml / layout-wasm: Check wasmtime runs"
   export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
   echo "$HOME/.wasmtime-v49.0.2" >> "$GITHUB_PATH"
   "$HOME/.wasmtime-v49.0.2/wasmtime" --version
+)
+)
+
+step "ci.yml / real-font-join-browser: Put wasm-bindgen CLI 0.2.129 on the PATH"
+(
+  gh_step ci.yml.real-font-join-browser
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; echo "$HOME/.wasm-bindgen-0.2.129/bin" >> "$GITHUB_PATH" )
+)
+
+step "ci.yml / real-font-join-browser: Build the wasm32-unknown-unknown module and its wasm-bindgen bindings into web/pkg"
+(
+  gh_step ci.yml.real-font-join-browser
+grep -q '^wasm32-unknown-unknown$' <<<"$(rustup target list --installed)" || rustup target add wasm32-unknown-unknown
+(cd "tools/real-font-join"
+(
+  export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
+  set -euo pipefail
+  cargo build --release --locked --target wasm32-unknown-unknown
+  test "$(wasm-bindgen --version)" = "wasm-bindgen 0.2.129"
+  wasm-bindgen --target web --out-dir web/pkg "${CARGO_TARGET_DIR:-target}"/wasm32-unknown-unknown/release/real_font_join.wasm
+  ls -l web/pkg/real_font_join_bg.wasm
+)
 )
 )
 
@@ -1349,6 +1393,7 @@ leg_not_run() {
   esac
 }
 not_run 'ci.yml:test:ALICE-Law G11 self-check (the four G11 checks at the pinned revision) (no cargo / grep)'
+not_run 'ci.yml:real-font-join-browser:Run the page in headless Chromium (playwright'"'"'s chrome-headless-shell) and check the letter checksum (no cargo / grep)'
 not_run 'ci.yml:pyo3:Clippy (all features, all targets) (needs network / runner-only)'
 not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_font_license_decode] (runner-only (open-ended or unprovable-bounded fuzz run))'
 not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_glyph_render] (runner-only (open-ended or unprovable-bounded fuzz run))'

@@ -18,7 +18,7 @@ alice-sfnt = { path = "../../crates/alice-sfnt" }
 wasm-bindgen = "=0.2.129"
 
 [package.metadata.alice]
-surfaces = []
+surfaces = ["rust", "browser"]
 
 # built on its own, not as a member of the root workspace (the root also lists it in exclude)
 [workspace]

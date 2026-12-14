@@ -128,6 +128,53 @@ jobs:
           # the digest test must have run there, not been filtered away
           grep -q "the_corpus_layout_is_the_recorded_bits ... ok" <<<"$out"
 
+  real-font-join-browser:
+    # tools/real-font-join declares the browser surface (ALICE-Law G15): build its wasm with the bindings the
+    # page loads (wasm-bindgen CLI at the version Cargo.toml pins), then load the page in headless Chromium,
+    # which must build the glyphs of the bundled letter and give LETTER_CHECKSUM (drive.mjs exits 1 otherwise)
+    name: Real-font join in the browser (wasm32 + headless Chromium)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml pins the toolchain the build uses; the target goes to that one
+      - name: Ensure wasm32-unknown-unknown rust-std is installed (pinned toolchain)
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          shared-key: real-font-join-wasm
+          workspaces: tools/real-font-join
+      - name: Cache wasm-bindgen CLI 0.2.129
+        id: wasm-bindgen-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.wasm-bindgen-0.2.129
+          key: wasm-bindgen-cli-0.2.129-x86_64-linux
+      - name: Install wasm-bindgen CLI 0.2.129 (crates.io, the crate's own lock file)
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked --root ~/.wasm-bindgen-0.2.129
+      - name: Put wasm-bindgen CLI 0.2.129 on the PATH
+        run: echo "$HOME/.wasm-bindgen-0.2.129/bin" >> "$GITHUB_PATH"
+      - name: Build the wasm32-unknown-unknown module and its wasm-bindgen bindings into web/pkg
+        working-directory: tools/real-font-join
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target wasm32-unknown-unknown
+          test "$(wasm-bindgen --version)" = "wasm-bindgen 0.2.129"
+          wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/real_font_join.wasm
+          ls -l web/pkg/real_font_join_bg.wasm
+      - name: Run the page in headless Chromium (playwright's chrome-headless-shell) and check the letter checksum
+        working-directory: tools/real-font-join
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 restricts unprivileged user namespaces, which the Chromium sandbox needs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npx --yes playwright@1.64.1 install chromium-headless-shell
+          shells=(~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell)
+          test -x "${shells[0]}"
+          node drive.mjs 1 "${shells[0]}"
+
   clippy:
     name: Clippy (all targets, -D warnings)
     runs-on: ubuntu-24.04-arm
