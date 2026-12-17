@@ -251,7 +251,7 @@ PR 時に視覚的回帰がないことを確認。
 ## 7. 関連ドキュメント
 
 - [CJK_ATLAS_REDESIGN.md](./CJK_ATLAS_REDESIGN.md) — SdfAtlas Unicode 対応の詳細仕様
-- [CJK_KANA_SPEC.md](./CJK_KANA_SPEC.md) — カナ 170 字の合成定義
+- [CJK_KANA_SPEC.md](./CJK_KANA_SPEC.md) — 仮名の字形の作り方と検査
 - [CJK_KANJI_SPEC.md](./CJK_KANJI_SPEC.md) — 漢字合成エンジン仕様
 
 ---
