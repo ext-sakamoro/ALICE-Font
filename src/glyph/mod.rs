@@ -52,6 +52,7 @@ pub mod dispatcher;
 pub mod helpers;
 pub mod hiragana;
 pub mod kanji;
+pub(crate) mod kana;
 pub mod katakana;
 mod lower;
 mod punct;

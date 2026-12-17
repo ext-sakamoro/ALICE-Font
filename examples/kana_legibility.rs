@@ -36,8 +36,10 @@ const HIRAGANA: &str =
     "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん";
 const KATAKANA: &str =
     "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
-/// (small, large) pairs
+/// (small, large) pairs the fonts' range is taken from
 const SMALL: &str = "ぁあぃいぅうぇえぉおっつゃやゅゆょよァアィイゥウェエォオッツャヤュユョヨヮワ";
+/// Drawn by this crate and held to the same range, which it does not widen
+const SMALL_TOO: &str = "ゎわ";
 const SIZES: [usize; 2] = [24, 48];
 /// Pixels per em for the small kana's boxes
 const BOX_SIZE: usize = 200;
@@ -234,13 +236,13 @@ struct Small {
     advance: f64,
 }
 
-fn small_kana(draw: &dyn Fn(char) -> Drawn) -> Result<Vec<Small>, String> {
+fn small_kana(pairs: &str, draw: &dyn Fn(char) -> Drawn) -> Result<Vec<Small>, String> {
     let ink = |c: char| {
         let (image, advance) = draw(c)?;
         let ink = image.ink_em().ok_or_else(|| format!("{c}: no ink"))?;
         Ok::<_, String>((ink, advance))
     };
-    let chars: Vec<char> = SMALL.chars().collect();
+    let chars: Vec<char> = pairs.chars().collect();
     chars
         .chunks_exact(2)
         .map(|pair| {
@@ -382,7 +384,8 @@ fn check_small(fonts: &[Small], ours: &[Small], faults: &mut Vec<String>) {
         }
     }
     println!("compared {} small kana with {}", ours.len(), fonts.len());
-    if ours.len() != SMALL.chars().count() / 2 || fonts.len() < 3 * ours.len() {
+    let pairs = SMALL.chars().count() / 2;
+    if ours.len() != pairs + SMALL_TOO.chars().count() / 2 || fonts.len() < 3 * pairs {
         faults.push(format!(
             "{} small kana compared with {}",
             ours.len(),
@@ -424,9 +427,10 @@ fn run() -> Result<Vec<String>, String> {
     read_crate(&measured, &of_crate, &mut faults)?;
     let mut of_fonts = Vec::new();
     for i in 0..fonts.len() {
-        of_fonts.extend(small_kana(&|c| of_font(i, c, BOX_SIZE))?);
+        of_fonts.extend(small_kana(SMALL, &|c| of_font(i, c, BOX_SIZE))?);
     }
-    let ours = small_kana(&|c| of_crate(c, BOX_SIZE))?;
+    let pairs = format!("{SMALL}{SMALL_TOO}");
+    let ours = small_kana(&pairs, &|c| of_crate(c, BOX_SIZE))?;
     check_small(&of_fonts, &ours, &mut faults);
     Ok(faults)
 }
