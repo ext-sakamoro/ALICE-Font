@@ -25,6 +25,12 @@
 //! Small kana: height over the large kana's and the bottom edge lie in the range the fonts span (all letters and
 //! fonts in one range, since the crate has one scale and one offset), and the ink stays inside the advance.
 //!
+//! Marked kana (this crate's only: typefaces let the marks touch): the voiced mark is two more parts than the
+//! plain kana has, the half voiced one more part with a hole, and each part of a mark is a pixel at 24 pixels per
+//! em or more away from all other ink.
+//!
+//! The long vowel mark has to be answered as itself among the katakana and itself.
+//!
 //! Anything that can not be measured (a font that does not parse, a kana a font lacks, fewer than three fonts,
 //! nothing compared) is a failure. Exit status 0 only when everything above holds.
 //!
@@ -47,6 +53,13 @@ const KATAKANA: &str =
 const SMALL: &str = "ぁあぃいぅうぇえぉおっつゃやゅゆょよァアィイゥウェエォオッツャヤュユョヨヮワ";
 /// Drawn by this crate and held to the same range, which it does not widen
 const SMALL_TOO: &str = "ゎわ";
+/// (marked, plain) pairs: two ticks, and a ring
+const VOICED: &str =
+    "がかぎきぐくげけごこざさじしずすぜせぞそだたぢちづつでてどとばはびひぶふべへぼほゔうガカギキグクゲケゴコザサジシズスゼセゾソダタヂチヅツデテドトバハビヒブフベヘボホヴウ";
+const HALF_VOICED: &str = "ぱはぴひぷふぺへぽほパハピヒプフペヘポホ";
+const LONG: char = 'ー';
+/// Least space around a mark: a pixel at the smallest size, less the pixel its edge is read to
+const MARK_GAP: f64 = 1.0 / SIZES[0] as f64 - 1.0 / BOX_SIZE as f64;
 const SIZES: [usize; 2] = [24, 48];
 /// Pixels per em for the small kana's boxes
 const BOX_SIZE: usize = 200;
@@ -181,30 +194,32 @@ impl Image {
     }
 }
 
-/// Connected cells: the number of groups of `of` on a `side`² grid, diagonal neighbours included or not
-fn groups(of: &dyn Fn(usize) -> bool, side: usize, diagonal: bool) -> usize {
-    let (mut seen, mut count) = (vec![false; side * side], 0);
+/// The connected groups of the cells `of` on a `side`² grid, diagonal neighbours included or not
+fn groups(of: &dyn Fn(usize) -> bool, side: usize, diagonal: bool) -> Vec<Vec<usize>> {
+    let (mut seen, mut out) = (vec![false; side * side], Vec::new());
     for first in 0..side * side {
         if seen[first] || !of(first) {
             continue;
         }
-        count += 1;
         seen[first] = true;
-        let mut open = vec![first];
-        while let Some(i) = open.pop() {
+        let (mut cells, mut next) = (vec![first], 0);
+        while next < cells.len() {
+            let i = cells[next];
+            next += 1;
             let (row, col) = (i / side, i % side);
             for r in row.saturating_sub(1)..(row + 2).min(side) {
                 for c in col.saturating_sub(1)..(col + 2).min(side) {
                     let j = r * side + c;
                     if (diagonal || r == row || c == col) && !seen[j] && of(j) {
                         seen[j] = true;
-                        open.push(j);
+                        cells.push(j);
                     }
                 }
             }
         }
+        out.push(cells);
     }
-    count
+    out
 }
 
 impl Image {
@@ -212,8 +227,8 @@ impl Image {
     fn parts_and_holes(&self) -> (usize, usize) {
         let ink = |i: usize| self.grey[i] > 0.5;
         let side = 2 * self.n;
-        let holes = groups(&|i| !ink(i), side, false) - 1;
-        (groups(&ink, side, true), holes)
+        let holes = groups(&|i| !ink(i), side, false).len() - 1;
+        (groups(&ink, side, true).len(), holes)
     }
 
     /// The ink thinned to lines one cell wide (Zhang and Suen 1984)
@@ -632,6 +647,89 @@ fn check_small(fonts: &[Small], ours: &[Small], faults: &mut Vec<String>) {
     }
 }
 
+/// The space between two groups of cells, in cells
+fn space(a: &[usize], b: &[usize], side: usize) -> f64 {
+    let far = |i: usize, j: usize| {
+        let gap = |v: usize, w: usize| v.abs_diff(w) as f64;
+        gap(i / side, j / side).hypot(gap(i % side, j % side))
+    };
+    let each = a.iter().flat_map(|i| b.iter().map(move |j| far(*i, *j)));
+    each.fold(f64::MAX, f64::min) - 1.0
+}
+
+/// The parts and the space of every mark this crate draws
+fn check_marks(draw: &dyn Fn(char) -> Drawn, faults: &mut Vec<String>) -> Result<(), String> {
+    let (mut compared, mut least) = (0, (f64::MAX, ' '));
+    for (pairs, ticks, ring) in [(VOICED, 2, 0), (HALF_VOICED, 1, 1)] {
+        let chars: Vec<char> = pairs.chars().collect();
+        for pair in chars.chunks_exact(2) {
+            compared += 1;
+            let (marked, plain) = (draw(pair[0])?.0, draw(pair[1])?.0);
+            let ((parts, holes), was) = (marked.parts_and_holes(), plain.parts_and_holes());
+            if (parts, holes) != (was.0 + ticks, was.1 + ring) {
+                let c = pair[0];
+                faults.push(format!(
+                    "mark of {c}: (parts, holes) {:?}, {was:?} without it",
+                    (parts, holes)
+                ));
+                continue;
+            }
+            let side = 2 * marked.n;
+            let mut all = groups(&|i| marked.grey[i] > 0.5, side, true);
+            // the marks are the parts furthest to the upper right
+            let low = |part: &Vec<usize>| {
+                let up_right = part.iter().map(|i| side + i % side - i / side);
+                up_right.min().expect("a group has a cell")
+            };
+            all.sort_by_key(|part| std::cmp::Reverse(low(part)));
+            for (i, part) in all[..ticks].iter().enumerate() {
+                let others = all.iter().enumerate().filter(|(j, _)| *j != i);
+                let gap = others
+                    .map(|(_, o)| space(part, o, side))
+                    .fold(f64::MAX, f64::min)
+                    / marked.n as f64;
+                if gap < least.0 {
+                    least = (gap, pair[0]);
+                }
+                if gap < MARK_GAP {
+                    faults.push(format!("mark of {}: {gap:.3} em from other ink", pair[0]));
+                }
+            }
+        }
+    }
+    println!(
+        "compared {compared} marked kana, least space {:.3} em ({})",
+        least.0, least.1
+    );
+    if compared != 52 {
+        faults.push(format!("{compared} marked kana compared"));
+    }
+    Ok(())
+}
+
+/// The long vowel mark among the katakana and itself
+fn check_long(
+    fonts: usize,
+    of_font: &dyn Fn(usize, char, usize) -> Drawn,
+    of_crate: &dyn Fn(char, usize) -> Drawn,
+    faults: &mut Vec<String>,
+) -> Result<(), String> {
+    let kana = format!("{KATAKANA}{LONG}");
+    for n in SIZES {
+        let sets: Vec<Shapes> = (0..fonts)
+            .map(|i| shapes(&|c| of_font(i, c, n), &kana))
+            .collect::<Result<_, _>>()?;
+        let shape = of_crate(LONG, n)?.0.shape();
+        let shape = shape.ok_or_else(|| format!("{LONG}: no ink"))?;
+        let a = answer(LONG, &shape, &sets.iter().collect::<Vec<_>>(), &kana);
+        println!("{n} px {LONG}: read as {}, lead {:.3}", a.best, a.lead);
+        if a.best != LONG {
+            faults.push(format!("{n} px: {LONG} read as {}", a.best));
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<Vec<String>, String> {
     let names: Vec<String> = std::env::args().skip(1).collect();
     if names.len() < 3 {
@@ -675,6 +773,8 @@ fn run() -> Result<Vec<String>, String> {
     let pairs = format!("{SMALL}{SMALL_TOO}");
     let ours = small_kana(&pairs, &|c| of_crate(c, BOX_SIZE))?;
     check_small(&of_fonts, &ours, &mut faults);
+    check_marks(&|c| of_crate(c, BOX_SIZE), &mut faults)?;
+    check_long(fonts.len(), &of_font, &of_crate, &mut faults)?;
     Ok(faults)
 }
 
