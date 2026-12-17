@@ -827,6 +827,7 @@ has_toolchain() { grep -q "^$1" <<<"$(rustup toolchain list)"; }
 #   - ci.yml:real-font-join-browser:Ensure wasm32-unknown-unknown rust-std is installed (pinned toolchain) (no cargo / grep)
 #   - ci.yml:real-font-join-browser:Install wasm-bindgen CLI 0.2.129 (crates.io, the crate's own lock file) (its `if:` runs on what happened earlier on the runner)
 #   - ci.yml:real-font-join-browser:Run the page in headless Chromium (playwright's chrome-headless-shell) and check the letter checksum (no cargo / grep)
+#   - ci.yml:kana-legibility:Install the three typefaces at their pinned versions and check the files (no cargo / grep)
 #   - ci.yml:pyo3:Clippy (all features, all targets) (needs network / runner-only)
 #   - security-audit.yml:changes:decide (reads AFTER, BEFORE, CREATED, EVENT, FORCED, PR_BASE, PR_HEAD, a value only the runner has)
 #   - security-audit.yml:audit:Install cargo-audit (a tool install, setup)
@@ -850,6 +851,10 @@ has_toolchain() { grep -q "^$1" <<<"$(rustup toolchain list)"; }
 #   - fuzz.yml:fuzz:Set fuzz duration [target=fuzz_sfnt_font] (no cargo / grep)
 #   - fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_sfnt_font] (runner-only (open-ended or unprovable-bounded fuzz run))
 #   - fuzz.yml:fuzz:Report crash (informational) [target=fuzz_sfnt_font] (its `if:` runs on what happened earlier on the runner)
+#   - fuzz.yml:fuzz:Install cargo-fuzz [target=fuzz_outline_texture_parts] (a tool install, setup)
+#   - fuzz.yml:fuzz:Set fuzz duration [target=fuzz_outline_texture_parts] (no cargo / grep)
+#   - fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_outline_texture_parts] (runner-only (open-ended or unprovable-bounded fuzz run))
+#   - fuzz.yml:fuzz:Report crash (informational) [target=fuzz_outline_texture_parts] (its `if:` runs on what happened earlier on the runner)
 #   - fuzz.yml:gate:gate (reads NEEDS, a value only the runner has)
 #   - eol.yml:eol: uses actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 (an action this file cannot run)
 #   - g3-ir.yml:changes:decide (reads AFTER, BEFORE, CREATED, EVENT, FORCED, PR_BASE, PR_HEAD, a value only the runner has)
@@ -907,6 +912,28 @@ grep -q '^wasm32-unknown-unknown$' <<<"$(rustup target list --installed)" || rus
   ls -l web/pkg/real_font_join_bg.wasm
 )
 )
+)
+
+step "ci.yml / kana-legibility: Every kana is read as itself (the fonts against each other first, then this crate)"
+(
+  gh_step ci.yml.kana-legibility
+case "$(uname -s)" in
+  Linux)
+    (
+      export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"
+      # preflight: linux-only the three typefaces are Ubuntu packages installed by the step before
+      cargo run --release --features sfnt --example kana_legibility -- \
+        /usr/share/fonts/truetype/bizud-gothic/BIZUDPGothic-Regular.ttf \
+        /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+        /usr/share/fonts/truetype/motoya-l-cedar/MTLc3m.ttf
+    )
+    echo 'PREFLIGHT-LINUX-RAN: ci.yml / kana-legibility: Every kana is read as itself (the fonts against each other first, then this crate) tree='"$(git rev-parse 'HEAD^{tree}' 2>/dev/null || echo none)"
+    ;;
+  *)
+    echo 'skipped: Linux-only (the three typefaces are Ubuntu packages installed by the step before)' >&2
+    echo 'PREFLIGHT-NOT-RUN: ci.yml / kana-legibility: Every kana is read as itself (the fonts against each other first, then this crate) (linux-only: the three typefaces are Ubuntu packages installed by the step before)'
+    ;;
+esac
 )
 
 step "ci.yml / clippy: Clippy (default features, all targets)"
@@ -1241,6 +1268,20 @@ else
 fi
 )
 
+step "fuzz.yml / fuzz: Build fuzz target [target=fuzz_outline_texture_parts]"
+(
+  gh_step fuzz.yml.fuzz
+if has_toolchain nightly && cargo +nightly fuzz --version >/dev/null 2>&1; then
+  (
+    export CARGO_TERM_COLOR="always"
+    cd fuzz
+    cargo +nightly fuzz build "fuzz_outline_texture_parts"
+  )
+else
+  echo 'PREFLIGHT-SKIP: fuzz.yml / fuzz: Build fuzz target [target=fuzz_outline_texture_parts]: nightly / cargo-fuzz not installed' >&2
+fi
+)
+
 step "eol.yml / eol: Line endings (tests, then check)"
 (
   gh_step eol.yml.eol
@@ -1329,13 +1370,13 @@ step "ci.yml / float-environment: Float environment (debug and release)"
 step "ci.yml / float-environment: Semantics identifier reproduces (goldens + fold) and the Law stamp round-trips"
 (
   gh_step ci.yml.float-environment
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; scripts/run_tests.sh semantics_golden=10,font_semantics_id=9,law_stamp=8,previous_id_artifacts=4 -- cargo test --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; scripts/run_tests.sh semantics_golden=13,font_semantics_id=9,law_stamp=8,previous_id_artifacts=7 -- cargo test --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
 )
 
 step "ci.yml / float-environment: Semantics identifier reproduces under the release profile (goldens + fold, Law stamp)"
 (
   gh_step ci.yml.float-environment
-( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; scripts/run_tests.sh semantics_golden=10,font_semantics_id=9,law_stamp=8,previous_id_artifacts=4 -- cargo test --release --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
+( export CARGO_TERM_COLOR="always" RUSTFLAGS="-Dwarnings" NATIVE_FEATURES="std,ffi,serde,sfnt,coverage-reference"; scripts/run_tests.sh semantics_golden=13,font_semantics_id=9,law_stamp=8,previous_id_artifacts=7 -- cargo test --release --test semantics_golden --test font_semantics_id --test law_stamp --test previous_id_artifacts )
 )
 
 step "ci.yml / float-environment: No negated fma result (syntax tree, tests then check)"
@@ -1399,6 +1440,7 @@ not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_font_license_de
 not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_glyph_render] (runner-only (open-ended or unprovable-bounded fuzz run))'
 not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_dsl_lookup] (runner-only (open-ended or unprovable-bounded fuzz run))'
 not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_sfnt_font] (runner-only (open-ended or unprovable-bounded fuzz run))'
+not_run 'fuzz.yml:fuzz:Run fuzz target (time-boxed) [target=fuzz_outline_texture_parts] (runner-only (open-ended or unprovable-bounded fuzz run))'
 not_run 'eol.yml:eol: uses actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 (an action this file cannot run)'
 not_run 'g3-ir.yml:ir:Interpreter for the pyo3 build [target=x86_64-unknown-linux-gnu] (no cargo / grep)'
 not_run 'g3-ir.yml:ir:Targets for the pinned toolchain [target=x86_64-unknown-linux-gnu] (no cargo / grep)'

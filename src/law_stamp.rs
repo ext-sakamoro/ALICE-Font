@@ -14,8 +14,9 @@
 //!
 //! # Earlier identifiers
 //!
-//! `read` takes a stamp made under a value of [`PREVIOUS_SEMANTICS_IDS`] as well: those builds computed the same
-//! bytes for every pinned scenario. Any other identifier is a [`StampError::SemanticsMismatch`].
+//! `read` takes a stamp made under a value of [`PREVIOUS_SEMANTICS_IDS`] as well, for the forms those builds
+//! computed to the same bytes. The skeleton string is not one of them: it can hold kana, those builds drew other
+//! kana, and the body does not say which characters it holds. Any other identifier is a [`StampError::SemanticsMismatch`].
 
 use alloc::vec::Vec;
 
@@ -73,13 +74,22 @@ pub fn law_id(kind: &[u8], body: &[u8]) -> [u8; 32] {
         .finish()
 }
 
+/// The earlier identifiers whose builds computed the form `kind` to the same bytes
+fn earlier_ids(kind: &[u8]) -> &'static [[u8; 32]] {
+    if kind == <crate::skeleton_shader::MultiSkeletonGlyphPayload as StampedForm>::KIND {
+        &[]
+    } else {
+        PREVIOUS_SEMANTICS_IDS
+    }
+}
+
 /// The stamped identifier is the one this build computes for `body`, or the one a build under a value of
-/// [`PREVIOUS_SEMANTICS_IDS`] computed.
+/// [`earlier_ids`] computed.
 fn check_identifier(kind: &[u8], body: &[u8], stamped: &[u8; 32]) -> Result<(), StampError> {
     let recomputed = law_id(kind, body);
     let under_earlier =
         |earlier: &[u8; 32]| LawIdHasher::new(kind, earlier).bytes(body).finish() == *stamped;
-    if recomputed == *stamped || PREVIOUS_SEMANTICS_IDS.iter().any(under_earlier) {
+    if recomputed == *stamped || earlier_ids(kind).iter().any(under_earlier) {
         return Ok(());
     }
     Err(StampError::SemanticsMismatch {
