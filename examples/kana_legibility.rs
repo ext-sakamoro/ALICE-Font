@@ -47,7 +47,7 @@ const BLUR: f64 = 0.06;
 /// Subsamples along each side of a pixel when a font's outline is drawn
 const SUB: usize = 8;
 /// The misses the fonts make among themselves at 24 pixels: (kana, answer)
-const FONT_MISSES_24: &[(char, char)] = &[('り', 'う')];
+const FONT_MISSES_24: &[(char, char)] = &[('ぬ', 'め'), ('フ', 'ワ')];
 
 /// Grey pixels, row 0 at the top, two em on a side; the pen starts at (n / 2, 1.4 n)
 struct Image {
