@@ -175,6 +175,39 @@ jobs:
           test -x "${shells[0]}"
           node drive.mjs 1 "${shells[0]}"
 
+  kana-legibility:
+    # every kana this crate draws, at the sizes a screen uses, against three typefaces: its nearest kana is itself,
+    # marks and small kana are in place. The fonts are Ubuntu packages at fixed versions, used here to measure only;
+    # a missing package, another version or another file fails before anything is measured
+    name: Kana legibility (against three typefaces)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+      - name: Install the three typefaces at their pinned versions and check the files
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends \
+            fonts-morisawa-bizud-gothic=1.05-2 \
+            fonts-noto-cjk=1:20230817+repack1-3 \
+            fonts-motoya-l-cedar=1.01-5
+          dpkg-query -W -f='${Package} ${Version}\n' fonts-morisawa-bizud-gothic fonts-noto-cjk fonts-motoya-l-cedar
+          sha256sum -c <<'SUMS'
+          8d4fd9568ad662d9eb1bc8ca8663dcd76a6336373e3e3f32d634978db4c7388e  /usr/share/fonts/truetype/bizud-gothic/BIZUDPGothic-Regular.ttf
+          b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+          b9e87fd7e4e5112b7bcc8c3486c19a23379e4520b36b5c049ecfd40731556a51  /usr/share/fonts/truetype/motoya-l-cedar/MTLc3m.ttf
+          SUMS
+      - name: Every kana is read as itself (the fonts against each other first, then this crate)
+        run: |
+          # preflight: linux-only the three typefaces are Ubuntu packages installed by the step before
+          cargo run --release --features sfnt --example kana_legibility -- \
+            /usr/share/fonts/truetype/bizud-gothic/BIZUDPGothic-Regular.ttf \
+            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+            /usr/share/fonts/truetype/motoya-l-cedar/MTLc3m.ttf
+
   clippy:
     name: Clippy (all targets, -D warnings)
     runs-on: ubuntu-24.04-arm

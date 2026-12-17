@@ -66,6 +66,12 @@ name = "analytical_shader_poc"
 path = "examples/analytical_shader_poc/main.rs"
 required-features = ["serde"]
 
+# every kana read as itself by real typefaces (the fonts are arguments, none ship with the crate)
+[[example]]
+name = "kana_legibility"
+path = "examples/kana_legibility.rs"
+required-features = ["sfnt"]
+
 # S6.3.2 multi-kanji analytical shader PoC example.
 [[example]]
 name = "analytical_shader_multi_poc"
