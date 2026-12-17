@@ -368,7 +368,7 @@ fn the_identifier_is_the_fold_of_the_table() {
 fn the_identifier_is_the_recorded_value() {
     assert_eq!(
         hex(&FONT_SEMANTICS_ID),
-        "68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e"
+        "f541d77d594ef446103fa0c0d5fca0f0ba9db35748326cdf5206bcd3ca38fe63"
     );
 }
 
@@ -392,6 +392,7 @@ fn the_earlier_identifier_is_kept_and_is_not_this_one() {
     for earlier in [
         "210bcb70027cfb9415d15c7b752e2c0ee4350965ca8651285dc713af117366fd",
         "3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232",
+        "68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e",
     ] {
         assert!(
             PREVIOUS_SEMANTICS_IDS.contains(&unhex32(earlier)),

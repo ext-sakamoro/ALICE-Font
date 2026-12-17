@@ -10,6 +10,7 @@
 use alice_font::font_dsl::dsl_lookup;
 use alice_font::game::{style_glyph, Color4, EffectStack, GameTextStyle, TextEffect};
 use alice_font::glyph::{GlyphGenerator, GlyphSdf};
+use alice_font::glyph_dispatcher;
 use alice_font::medial_axis::extract_medial_axis;
 use alice_font::outline::{pack_outline_for_shader, pack_outline_string, rasterize, OutlineGlyph};
 use alice_font::shader::pack_glyph_for_shader;
@@ -128,6 +129,40 @@ fn parametric_glyph_sdf() {
         "parametric glyph sdf",
         &sdf_bytes(&sdf),
         "58b52eb6783ade233599dbfa6553430b05614d34230c11d61fc096f2530b5a01",
+    );
+}
+
+/// Pin 10 — every kana this crate draws: the skeleton, the field and its box. The two blocks are walked, so a kana
+/// that is added or lost moves the digest as a changed one does.
+#[test]
+fn kana_skeletons_and_fields() {
+    let params = MetaFontParams::sans_regular();
+    let mut out = Vec::new();
+    let mut drawn = 0;
+    for ch in '\u{3040}'..='\u{30ff}' {
+        let Some(skeleton) = glyph_dispatcher::skeleton(ch, &params) else {
+            continue;
+        };
+        drawn += 1;
+        out.extend_from_slice(&u32::from(ch).to_le_bytes());
+        for s in &skeleton.strokes[..skeleton.stroke_count] {
+            for p in [s.p0, s.p1, s.p2, s.p3] {
+                push_f32(&mut out, p.x);
+                push_f32(&mut out, p.y);
+            }
+        }
+        let sdf = glyph_dispatcher::generate(ch, &params).expect("a kana with a skeleton is drawn");
+        out.extend_from_slice(&sdf_bytes(&sdf));
+        for p in [sdf.bbox_min, sdf.bbox_max] {
+            push_f32(&mut out, p.x);
+            push_f32(&mut out, p.y);
+        }
+    }
+    assert_eq!(drawn, 165);
+    assert_golden(
+        "kana skeletons and fields",
+        &out,
+        "0000000000000000000000000000000000000000000000000000000000000000",
     );
 }
 
