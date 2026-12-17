@@ -13,8 +13,14 @@
 //!
 //! Before this crate's glyphs are looked at, the measure is checked on the fonts themselves, each against the
 //! others: at 48 pixels every kana of every font has to be answered as itself, and the misses at 24 pixels have to
-//! be exactly [`FONT_MISSES_24`]. Only those directed misses are left to the 48 pixel answer. A glyph also has to
-//! be at least as like its own kana as the least like of the fonts' own, per script and size.
+//! be exactly [`FONT_MISSES_24`]. Only those directed misses are left to the 48 pixel answer.
+//!
+//! A glyph also has to be as like its own kana as a right skeleton drawn with this crate's line is. That floor is
+//! measured per letter and size: each font's glyph is thinned to its centre line, drawn again with this crate's
+//! even, round line (the control), and held against the other fonts; the least of the controls is the floor. A
+//! control that is not answered as itself, or whose parts or holes are not the glyph's, is left out and listed;
+//! with fewer than two left the floor is the least likeness any font has to its own kana (script and size). The
+//! floors have to be those in `kana_legibility_floors.txt`, so that another font or another rule is seen.
 //!
 //! Small kana: height over the large kana's and the bottom edge lie in the range the fonts span (all letters and
 //! fonts in one range, since the crate has one scale and one offset), and the ink stays inside the advance.
@@ -30,7 +36,8 @@ use std::process::ExitCode;
 use alice_font::glyph::{GlyphSdf, GLYPH_SDF_SIZE};
 use alice_font::glyph_dispatcher::generate;
 use alice_font::outline::sfnt::SfntGlyphs;
-use alice_font::MetaFontParams;
+use alice_font::stroke::Point2;
+use alice_font::{MetaFontParams, PenModel};
 
 const HIRAGANA: &str =
     "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん";
@@ -50,6 +57,10 @@ const BLUR: f64 = 0.06;
 const SUB: usize = 8;
 /// The misses the fonts make among themselves at 24 pixels: (kana, answer)
 const FONT_MISSES_24: &[(char, char)] = &[('ぬ', 'め'), ('フ', 'ワ')];
+/// `<kana> <floor at 24 px> <floor at 48 px>` per line
+const FLOORS: &str = include_str!("kana_legibility_floors.txt");
+/// Pixels per em a font's glyph is thinned at
+const THIN_SIZE: usize = 200;
 
 /// Grey pixels, row 0 at the top, two em on a side; the pen starts at (n / 2, 1.4 n)
 struct Image {
@@ -170,6 +181,127 @@ impl Image {
     }
 }
 
+/// Connected cells: the number of groups of `of` on a `side`² grid, diagonal neighbours included or not
+fn groups(of: &dyn Fn(usize) -> bool, side: usize, diagonal: bool) -> usize {
+    let (mut seen, mut count) = (vec![false; side * side], 0);
+    for first in 0..side * side {
+        if seen[first] || !of(first) {
+            continue;
+        }
+        count += 1;
+        seen[first] = true;
+        let mut open = vec![first];
+        while let Some(i) = open.pop() {
+            let (row, col) = (i / side, i % side);
+            for r in row.saturating_sub(1)..(row + 2).min(side) {
+                for c in col.saturating_sub(1)..(col + 2).min(side) {
+                    let j = r * side + c;
+                    if (diagonal || r == row || c == col) && !seen[j] && of(j) {
+                        seen[j] = true;
+                        open.push(j);
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+impl Image {
+    /// How many parts the ink has, and how many holes
+    fn parts_and_holes(&self) -> (usize, usize) {
+        let ink = |i: usize| self.grey[i] > 0.5;
+        let side = 2 * self.n;
+        let holes = groups(&|i| !ink(i), side, false) - 1;
+        (groups(&ink, side, true), holes)
+    }
+
+    /// The ink thinned to lines one cell wide (Zhang and Suen 1984)
+    fn centre_line(&self) -> Vec<usize> {
+        let side = 2 * self.n;
+        let mut ink: Vec<bool> = self.grey.iter().map(|g| *g > 0.5).collect();
+        let mut pass = 0;
+        let mut quiet = 0;
+        while quiet < 2 {
+            let gone: Vec<usize> = (0..side * side)
+                .filter(|i| ink[*i])
+                .filter(|i| {
+                    // the eight neighbours, from above, clockwise
+                    let around = [
+                        i - side,
+                        i - side + 1,
+                        i + 1,
+                        i + side + 1,
+                        i + side,
+                        i + side - 1,
+                        i - 1,
+                        i - side - 1,
+                    ]
+                    .map(|j| ink[j]);
+                    let inked = around.iter().filter(|a| **a).count();
+                    let begins = (0..8).filter(|k| !around[*k] && around[(k + 1) % 8]);
+                    let [up, _, right, _, down, _, left, _] = around;
+                    let edge = if pass % 2 == 0 {
+                        !(up && right && down) && !(right && down && left)
+                    } else {
+                        !(up && right && left) && !(up && down && left)
+                    };
+                    (2..=6).contains(&inked) && begins.count() == 1 && edge
+                })
+                .collect();
+            quiet = if gone.is_empty() { quiet + 1 } else { 0 };
+            for i in gone {
+                ink[i] = false;
+            }
+            pass += 1;
+        }
+        (0..side * side).filter(|i| ink[*i]).collect()
+    }
+
+    /// Half the thickness of the ink in em: the median distance from the centre line to the nearest bare cell
+    fn half_width(&self, line: &[usize]) -> f64 {
+        let side = 2 * self.n;
+        let place = |i: usize| ((i / side) as f64, (i % side) as f64);
+        let bare = |i: usize| self.grey[i] <= 0.5;
+        let rim: Vec<(f64, f64)> = (side..side * (side - 1))
+            .filter(|i| bare(*i) && [i - 1, i + 1, i - side, i + side].iter().any(|j| !bare(*j)))
+            .map(place)
+            .collect();
+        let near = |i: &usize| {
+            let (r, c) = place(*i);
+            let all = rim.iter().map(|(y, x)| (y - r).hypot(x - c));
+            all.fold(f64::MAX, f64::min) - 0.5
+        };
+        let mut widths: Vec<f64> = line.iter().map(near).collect();
+        widths.sort_by(f64::total_cmp);
+        widths[widths.len() / 2] / self.n as f64
+    }
+
+    /// Points in em drawn with an even, round line
+    fn of_line(points: &[[f64; 2]], half: f64, n: usize) -> Self {
+        let side = 2 * n;
+        let mut near = vec![f64::MAX; side * side];
+        let reach = half + 1.0 / n as f64;
+        for [x, y] in points {
+            let (col, row) = ((x + 0.5) * n as f64, (1.4 - y) * n as f64);
+            let span = |v: f64| {
+                let r = reach * n as f64;
+                (v - r).max(0.0) as usize..((v + r) as usize + 1).min(side)
+            };
+            for r in span(row) {
+                for c in span(col) {
+                    let d = (r as f64 + 0.5 - row).hypot(c as f64 + 0.5 - col);
+                    let cell = &mut near[r * side + c];
+                    *cell = cell.min(d);
+                }
+            }
+        }
+        let cover = |d: f64| (0.5 + half * n as f64 - d).clamp(0.0, 1.0);
+        let grey = near.into_iter().map(cover).collect();
+        Self { n, grey }
+    }
+}
+
 /// A Gaussian along the rows, mirrored at the ends; the result is transposed, so twice is both directions
 fn blur(v: &[f64]) -> Vec<f64> {
     let sigma = SIDE as f64 * BLUR;
@@ -258,16 +390,122 @@ fn small_kana(pairs: &str, draw: &dyn Fn(char) -> Drawn) -> Result<Vec<Small>, S
         .collect()
 }
 
-/// The fonts' shapes and the least likeness one of them has to its own kana, per size and script
-type Measured = BTreeMap<(usize, &'static str), (Vec<Shapes>, f64)>;
+/// The fonts' shapes and the floor of each kana, per size and script
+type Measured = BTreeMap<(usize, &'static str), (Vec<Shapes>, BTreeMap<char, f64>)>;
+
+/// A font's glyph as its centre line and half its thickness, in em
+struct Thinned {
+    points: Vec<[f64; 2]>,
+    half: f64,
+    /// why it can not be a control
+    broken: Option<String>,
+}
+
+fn thin(image: &Image, half: f64) -> Thinned {
+    let (side, line) = (2 * image.n, image.centre_line());
+    let em = |i: &usize| Image::em(image.n, (i % side) as f64 + 0.5, (i / side) as f64 + 0.5);
+    let points: Vec<[f64; 2]> = line.iter().map(em).collect();
+    let (was, is) = (
+        image.parts_and_holes(),
+        Image::of_line(&points, half, image.n).parts_and_holes(),
+    );
+    Thinned {
+        half: image.half_width(&line),
+        points,
+        broken: (was != is).then(|| format!("(parts, holes) {was:?} became {is:?}")),
+    }
+}
+
+/// The floor of every kana: the least of its usable controls, `least` with fewer than two
+fn floors(
+    names: &[String],
+    sets: &[Shapes],
+    thinned: &[BTreeMap<char, Thinned>],
+    (n, half, kana, least): (usize, f64, &str, f64),
+) -> Result<BTreeMap<char, f64>, String> {
+    let mut out = BTreeMap::new();
+    let (mut used, mut redrawn) = (0, (f64::MAX, ' ', 0.0));
+    for c in kana.chars() {
+        let mut scores = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let t = &thinned[i][&c];
+            let draw = |half: f64| Image::of_line(&t.points, half, n).shape();
+            let (control, own) = draw(half)
+                .zip(draw(t.half))
+                .ok_or_else(|| format!("{c}: thinned to nothing"))?;
+            let back: f64 = own.iter().zip(&sets[i][&c]).map(|(x, y)| x * y).sum();
+            redrawn.2 += back;
+            if back < redrawn.0 {
+                (redrawn.0, redrawn.1) = (back, c);
+            }
+            let others = sets.iter().enumerate().filter(|(j, _)| *j != i);
+            let a = answer(
+                c,
+                &control,
+                &others.map(|(_, s)| s).collect::<Vec<_>>(),
+                kana,
+            );
+            let read = (a.best != c).then(|| format!("read as {}", a.best));
+            match t.broken.clone().or(read) {
+                Some(why) => println!("control {n} px {name}: {c} left out, {why}"),
+                None => scores.push(a.own),
+            }
+        }
+        used += scores.len();
+        let low = scores.iter().copied().fold(f64::MAX, f64::min);
+        if scores.len() < 2 {
+            println!(
+                "floor {n} px: {c} has {} controls, {least:.3} stays",
+                scores.len()
+            );
+        }
+        out.insert(c, if scores.len() < 2 { least } else { low });
+    }
+    let all = (names.len() * out.len()) as f64;
+    println!(
+        "controls {n} px: {used} of {all} used; thinned and drawn in the font's own weight: likeness to the glyph {:.3} on average, least {:.3} ({})",
+        redrawn.2 / all,
+        redrawn.0,
+        redrawn.1
+    );
+    Ok(out)
+}
+
+/// The measured floors against the written ones
+fn check_floors(measured: &Measured, faults: &mut Vec<String>) {
+    let mut table = String::new();
+    for (script, kana) in [("hiragana", HIRAGANA), ("katakana", KATAKANA)] {
+        for c in kana.chars() {
+            let [a, b] = SIZES.map(|n| measured[&(n, script)].1[&c]);
+            table += &format!("{c} {a:.3} {b:.3}\n");
+        }
+    }
+    let rows = table.lines().count();
+    let same = table
+        .lines()
+        .zip(FLOORS.lines())
+        .filter(|(a, b)| a == b)
+        .count();
+    println!("floors: {same} of {rows} as written");
+    if rows != 92 || table != FLOORS {
+        println!("the floors measured:\n{table}");
+        faults.push(format!("floors: {same} of {rows} are the written ones"));
+    }
+}
 
 /// Each font against the others
 fn self_test(
     names: &[String],
     draw: &dyn Fn(usize, char, usize) -> Drawn,
+    half: f64,
     faults: &mut Vec<String>,
 ) -> Result<Measured, String> {
     let mut measured = Measured::new();
+    let both = format!("{HIRAGANA}{KATAKANA}");
+    let line = |i, c| Ok::<_, String>((c, thin(&draw(i, c, THIN_SIZE)?.0, half)));
+    let thinned: Vec<BTreeMap<char, Thinned>> = (0..names.len())
+        .map(|i| both.chars().map(|c| line(i, c)).collect())
+        .collect::<Result<_, _>>()?;
     let mut misses = Vec::new();
     for n in SIZES {
         for (script, kana) in [("hiragana", HIRAGANA), ("katakana", KATAKANA)] {
@@ -298,7 +536,8 @@ fn self_test(
             if compared != 46 * names.len() {
                 faults.push(format!("self-test {n} px {script}: {compared} compared"));
             }
-            measured.insert((n, script), (sets, least));
+            let floor = floors(names, &sets, &thinned, (n, half, kana, least))?;
+            measured.insert((n, script), (sets, floor));
         }
     }
     misses.sort_unstable();
@@ -308,6 +547,7 @@ fn self_test(
             "self-test 24 px: the misses are {misses:?}, the list has {FONT_MISSES_24:?}"
         ));
     }
+    check_floors(&measured, faults);
     Ok(measured)
 }
 
@@ -320,7 +560,7 @@ fn read_crate(
     let mut compared = 0;
     for n in SIZES {
         for (script, kana) in [("hiragana", HIRAGANA), ("katakana", KATAKANA)] {
-            let (sets, floor) = &measured[&(n, script)];
+            let (sets, floors) = &measured[&(n, script)];
             let refs: Vec<&Shapes> = sets.iter().collect();
             let set = shapes(&|c| draw(c, n), kana)?;
             let (mut right, mut wrong, mut faint) = (0, String::new(), String::new());
@@ -338,8 +578,8 @@ fn read_crate(
                 } else {
                     wrong += &format!(" {c}→{}", a.best);
                 }
-                if a.own < *floor {
-                    faint += &format!(" {c}{:.2}", a.own);
+                if a.own < floors[c] {
+                    faint += &format!(" {c}{:.3}<{:.3}", a.own, floors[c]);
                 }
             }
             println!(
@@ -352,9 +592,7 @@ fn read_crate(
                 faults.push(format!("{n} px {script} read as another:{wrong}"));
             }
             if !faint.is_empty() {
-                faults.push(format!(
-                    "{n} px {script} less like itself than any font ({floor:.3}):{faint}"
-                ));
+                faults.push(format!("{n} px {script} under the floor:{faint}"));
             }
         }
     }
@@ -419,7 +657,12 @@ fn run() -> Result<Vec<String>, String> {
     };
 
     let mut faults = Vec::new();
-    let measured = self_test(&names, &of_font, &mut faults)?;
+    let pen = PenModel::from_params(&params);
+    let [across, down] =
+        [(1.0, 0.0), (0.0, 1.0)].map(|(x, y)| f64::from(pen.half_width(Point2::new(x, y))));
+    println!("half of this crate's line: {across:.4} em level, {down:.4} em upright");
+    let half = f64::midpoint(across, down);
+    let measured = self_test(&names, &of_font, half, &mut faults)?;
     if !faults.is_empty() {
         faults.push("the measure does not read these fonts, so it can not judge".into());
         return Ok(faults);
