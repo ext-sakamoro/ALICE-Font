@@ -3,9 +3,12 @@
 //! `tests/data/previous-id/` holds what alice-font at 4b50232 wrote (the build whose identifier folded
 //! alice-det-math's whole identifier, `210bcb70…`). The files are that build's output, not made here: each
 //! carries the identifier computed under the old value, and its body is byte for byte what this build computes.
+//! The skeleton string is refused under every earlier identifier: it can hold kana, and the kana were redrawn.
 //! `tests/data/previous-id-3c75/` holds the same four forms written by d591d0e (identifier `3c75cddd…`, before the
 //! outline textures were folded): only the identifier differs from what this build writes.
-//! The multi-outline form is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2) and 0.10.0
+//! `tests/data/previous-id-68aa/` holds five forms written by d6d8e5e (0.11.0, identifier `68aa8928…`, before the kana
+//! were folded), the multi-outline form in the layout this build writes among them.
+//! The multi-outline form of the two earlier builds is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2) and 0.10.0
 //! moved it again to three data textures (tag v3), so the files of v1 (4b50232) and v2 (d591d0e) still read under
 //! their own tags but are refused as the form this build writes.
 
@@ -26,6 +29,8 @@ use alice_zip::law_id::LawIdHasher;
 const OLD: &str = "210bcb70027cfb9415d15c7b752e2c0ee4350965ca8651285dc713af117366fd";
 /// The identifier of 0.8.0 / 0.9.0 (d591d0e), before the outline textures were folded
 const BEFORE_TEXTURES: &str = "3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232";
+/// The identifier of 0.10.0 / 0.11.0 (d6d8e5e), before the kana were folded
+const BEFORE_KANA: &str = "68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e";
 
 fn unhex(s: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -90,7 +95,15 @@ const FILES_3C75: Files = [
     include_bytes!("data/previous-id-3c75/skeleton.bin"),
 ];
 
-/// (file, the form's tag, the body this build computes)
+/// What d6d8e5e (identifier `68aa8928…`) wrote for the same four forms
+const FILES_68AA: Files = [
+    include_bytes!("data/previous-id-68aa/analytical.bin"),
+    include_bytes!("data/previous-id-68aa/multi-analytical.bin"),
+    include_bytes!("data/previous-id-68aa/outline.bin"),
+    include_bytes!("data/previous-id-68aa/skeleton.bin"),
+];
+
+/// (file, the form's tag, the body this build computes) of the forms that can not hold kana
 fn forms() -> Vec<(&'static [u8], &'static [u8], Vec<u8>)> {
     forms_of(&FILES_210B)
 }
@@ -117,13 +130,6 @@ fn forms_of(files: &Files) -> Vec<(&'static [u8], &'static [u8], Vec<u8>)> {
                 .expect("packs")
                 .stamp_body(),
         ),
-        (
-            files[3],
-            <MultiSkeletonGlyphPayload as StampedForm>::KIND,
-            pack_skeleton_string("三", dsl_lookup)
-                .expect("packs")
-                .stamp_body(),
-        ),
     ]
 }
 
@@ -136,7 +142,7 @@ fn the_old_identifier_is_a_previous_one_and_not_this_one() {
 #[test]
 fn old_stamped_forms_read_and_their_bodies_are_what_this_build_computes() {
     let all = forms();
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 3);
     for (file, kind, body) in all {
         let stored = LawIdHasher::new(kind, &old_id()).bytes(&body).finish();
         assert_eq!(
@@ -168,6 +174,59 @@ fn forms_stamped_before_the_textures_were_folded_still_read() {
         );
         assert_eq!(read(kind, file).expect("reads"), &body[..]);
     }
+}
+
+/// The forms d6d8e5e stamped under `68aa8928…` still read, the multi-outline one too: their bodies are byte for byte
+/// what this build computes, and only the identifier moved (the kana were folded in)
+#[test]
+fn forms_stamped_before_the_kana_were_folded_still_read() {
+    let before = unhex(BEFORE_KANA);
+    assert!(PREVIOUS_SEMANTICS_IDS.contains(&before));
+    assert_ne!(FONT_SEMANTICS_ID, before);
+    let mut all = forms_of(&FILES_68AA);
+    all.push((
+        include_bytes!("data/previous-id-68aa/multi-outline.bin"),
+        <MultiOutlineGlyphPayload as StampedForm>::KIND,
+        pack_outline_string("ab", |_ch| Some(star_over_box()))
+            .expect("packs")
+            .stamp_body(),
+    ));
+    assert_eq!(all.len(), 4);
+    for (file, kind, body) in all {
+        let stored = LawIdHasher::new(kind, &before).bytes(&body).finish();
+        assert_eq!(
+            file[12..HEADER_LEN],
+            stored,
+            "the file carries the identifier under 68aa8928"
+        );
+        assert_eq!(read(kind, file).expect("reads"), &body[..]);
+    }
+}
+
+/// The skeleton strings the earlier builds stamped are refused, though this one ("三") holds no kana: the body does
+/// not say what it holds. The same body stamped by this build reads.
+#[test]
+fn skeleton_strings_stamped_before_the_kana_were_redrawn_are_refused() {
+    let kind = <MultiSkeletonGlyphPayload as StampedForm>::KIND;
+    let payload = pack_skeleton_string("三", dsl_lookup).expect("packs");
+    let body = payload.stamp_body();
+    for (files, earlier) in [
+        (&FILES_210B, OLD),
+        (&FILES_3C75, BEFORE_TEXTURES),
+        (&FILES_68AA, BEFORE_KANA),
+    ] {
+        let file = files[3];
+        assert_eq!(file[HEADER_LEN..], body[..], "only the identifier differs");
+        let stored = LawIdHasher::new(kind, &unhex(earlier))
+            .bytes(&body)
+            .finish();
+        assert_eq!(file[12..HEADER_LEN], stored);
+        assert!(matches!(
+            read(kind, file),
+            Err(StampError::SemanticsMismatch { .. })
+        ));
+    }
+    assert_eq!(read(kind, &payload.stamped()).expect("reads"), &body[..]);
 }
 
 #[test]

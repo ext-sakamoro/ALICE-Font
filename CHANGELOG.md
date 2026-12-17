@@ -12,6 +12,20 @@ All notable changes to ALICE-Font will be documented in this file.
 - CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
+### 破壊的変更 (0.12.0)
+
+版: `alice-font` 0.11.0 → 0.12.0
+
+- **Breaking:** 仮名の字形を書き直した 平仮名 82 字と片仮名 83 字を、筆順どおりの点の表 (em の 1/100 単位) から作る `GlyphSkeleton` と `GlyphSdf` の値が全部の仮名で変わる 以前の形は、24 画素で 3 つの書体のどの字に最も近いかを測ると、自分が一番なのは平仮名 9 / 46、片仮名 27 / 46 (48 画素で 10 / 46 と 23 / 46) 今の形は 4 通りとも 46 / 46
+- **Breaking:** 小さい仮名 (ぁ ゃ っ など) の送り幅を 0.65 em から 1.0 em に、倍率を 0.65 から 0.82 にした 横に並べた行の長さが変わる
+- **Breaking:** `FONT_SEMANTICS_ID` を `68aa8928…` (0.11.0) から `feab51ef385de11ef0a1b74e5a418ee49b755e486623900ed2cdc429e8c636b7` に動かした 全部の仮名の骨組みと場を識別子に入れた (これまで仮名は 1 字も入っておらず、字形を変えても識別子が動かなかった)
+- **Breaking:** `law_stamp::read` は、以前の識別子で刻印した骨組みの列 (`MultiSkeletonGlyphPayload`) を拒否する 仮名を含み得るが、中身からは含むかどうか分からないため 漢字と輪郭の form は byte が同じなので以前の識別子でも読める
+- **Added:** `examples/kana_legibility.rs` と CI の job `kana-legibility`: 24 と 48 画素で、仮名の最も近い字が自分である事、印の離れ方、小さい仮名の位置、長音記号を 3 つの書体と比べて見る 書体は引数で渡し、crate には含めない
+- **Added:** `tests/kana_strokes.rs` (画の数・書く順・向き・つながり)、`tests/kana_set.rs` (描く字の範囲)
+- **Removed:** `tests/katakana_topology.rs` (`tests/kana_strokes.rs` が平仮名を含めて置き換える)
+- 文書: `docs/CJK_KANA_SPEC.md` を今の作り方と検査に書き直した
+- 移行 (利用側): `alice-font` の要求を `0.12` に上げる 小さい仮名の送り幅を前提にした配置と、仮名を含む画像や hash の期待値を作り直す 保存した骨組みの列は text から作り直す
+
 ### 破壊的変更 (0.11.0)
 
 版: `alice-font` 0.10.0 → 0.11.0
