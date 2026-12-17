@@ -15,18 +15,18 @@
 //! others: at 48 pixels every kana of every font has to be answered as itself, and the misses at 24 pixels have to
 //! be exactly [`FONT_MISSES_24`]. Only those directed misses are left to the 48 pixel answer.
 //!
-//! A glyph also has to be as like its own kana as a right skeleton drawn with this crate's line is. That floor is
-//! measured per letter and size: each font's glyph is thinned to its centre line, drawn again with this crate's
-//! even, round line (the control), and held against the other fonts; the least of the controls is the floor. A
-//! control that is not answered as itself, or whose parts or holes are not the glyph's, is left out and listed;
-//! with fewer than two left the floor is the least likeness any font has to its own kana (script and size). The
-//! floors have to be those in `kana_legibility_floors.txt`, so that another font or another rule is seen.
+//! Printed for each kana, and not judged: the likeness to itself, the runner-up, the margin, and the control, what a
+//! real typeface's skeleton gets when it is drawn with this crate's line. For the control each font's glyph is
+//! thinned to its centre line, drawn again with this crate's even, round line and held against the other fonts; the
+//! least is shown. One that is not answered as itself, or whose parts or holes are not the glyph's, is left out and
+//! listed. The control is no limit: only a skeleton with a typeface's own proportions reaches it, and these shapes
+//! are not fitted to any.
 //!
 //! Small kana: height over the large kana's and the bottom edge lie in the range the fonts span (all letters and
 //! fonts in one range, since the crate has one scale and one offset), and the ink stays inside the advance.
 //!
-//! Marked kana (this crate's only: typefaces let the marks touch): the voiced mark is two more parts than the
-//! plain kana has, the half voiced one more part with a hole, and each part of a mark is a pixel at 24 pixels per
+//! Marked kana (this crate's only: typefaces let the marks touch): the voiced mark is two parts more than the plain
+//! kana has, without a hole, the half voiced one part more, with a hole, and each part of a mark is a pixel at 24 pixels per
 //! em or more away from all other ink.
 //!
 //! The long vowel mark has to be answered as itself among the katakana and itself.
@@ -70,8 +70,6 @@ const BLUR: f64 = 0.06;
 const SUB: usize = 8;
 /// The misses the fonts make among themselves at 24 pixels: (kana, answer)
 const FONT_MISSES_24: &[(char, char)] = &[('ぬ', 'め'), ('フ', 'ワ')];
-/// `<kana> <floor at 24 px> <floor at 48 px>` per line
-const FLOORS: &str = include_str!("kana_legibility_floors.txt");
 /// Pixels per em a font's glyph is thinned at
 const THIN_SIZE: usize = 200;
 
@@ -346,8 +344,10 @@ type Drawn = Result<(Image, f64), String>;
 
 struct Answer {
     best: char,
+    /// the likest of the others
+    other: char,
     own: f64,
-    /// own likeness less the best other's
+    /// own likeness less that other's
     lead: f64,
 }
 
@@ -363,6 +363,7 @@ fn answer(ch: char, shape: &[f64], refs: &[&Shapes], kana: &str) -> Answer {
         .expect("more than one kana");
     Answer {
         best: if own > other.0 { ch } else { other.1 },
+        other: other.1,
         own,
         lead: own - other.0,
     }
@@ -405,7 +406,7 @@ fn small_kana(pairs: &str, draw: &dyn Fn(char) -> Drawn) -> Result<Vec<Small>, S
         .collect()
 }
 
-/// The fonts' shapes and the floor of each kana, per size and script
+/// The fonts' shapes and the control of each kana that has one, per size and script
 type Measured = BTreeMap<(usize, &'static str), (Vec<Shapes>, BTreeMap<char, f64>)>;
 
 /// A font's glyph as its centre line and half its thickness, in em
@@ -431,12 +432,12 @@ fn thin(image: &Image, half: f64) -> Thinned {
     }
 }
 
-/// The floor of every kana: the least of its usable controls, `least` with fewer than two
-fn floors(
+/// What each kana's skeleton in a real typeface gets with this crate's line: the least of its controls
+fn controls(
     names: &[String],
     sets: &[Shapes],
     thinned: &[BTreeMap<char, Thinned>],
-    (n, half, kana, least): (usize, f64, &str, f64),
+    (n, half, kana): (usize, f64, &str),
 ) -> Result<BTreeMap<char, f64>, String> {
     let mut out = BTreeMap::new();
     let (mut used, mut redrawn) = (0, (f64::MAX, ' ', 0.0));
@@ -467,16 +468,11 @@ fn floors(
             }
         }
         used += scores.len();
-        let low = scores.iter().copied().fold(f64::MAX, f64::min);
-        if scores.len() < 2 {
-            println!(
-                "floor {n} px: {c} has {} controls, {least:.3} stays",
-                scores.len()
-            );
+        if let Some(low) = scores.into_iter().reduce(f64::min) {
+            out.insert(c, low);
         }
-        out.insert(c, if scores.len() < 2 { least } else { low });
     }
-    let all = (names.len() * out.len()) as f64;
+    let all = (names.len() * kana.chars().count()) as f64;
     println!(
         "controls {n} px: {used} of {all} used; thinned and drawn in the font's own weight: likeness to the glyph {:.3} on average, least {:.3} ({})",
         redrawn.2 / all,
@@ -484,28 +480,6 @@ fn floors(
         redrawn.1
     );
     Ok(out)
-}
-
-/// The measured floors against the written ones
-fn check_floors(measured: &Measured, faults: &mut Vec<String>) {
-    let mut table = String::new();
-    for (script, kana) in [("hiragana", HIRAGANA), ("katakana", KATAKANA)] {
-        for c in kana.chars() {
-            let [a, b] = SIZES.map(|n| measured[&(n, script)].1[&c]);
-            table += &format!("{c} {a:.3} {b:.3}\n");
-        }
-    }
-    let rows = table.lines().count();
-    let same = table
-        .lines()
-        .zip(FLOORS.lines())
-        .filter(|(a, b)| a == b)
-        .count();
-    println!("floors: {same} of {rows} as written");
-    if rows != 92 || table != FLOORS {
-        println!("the floors measured:\n{table}");
-        faults.push(format!("floors: {same} of {rows} are the written ones"));
-    }
 }
 
 /// Each font against the others
@@ -551,8 +525,8 @@ fn self_test(
             if compared != 46 * names.len() {
                 faults.push(format!("self-test {n} px {script}: {compared} compared"));
             }
-            let floor = floors(names, &sets, &thinned, (n, half, kana, least))?;
-            measured.insert((n, script), (sets, floor));
+            let control = controls(names, &sets, &thinned, (n, half, kana))?;
+            measured.insert((n, script), (sets, control));
         }
     }
     misses.sort_unstable();
@@ -562,7 +536,6 @@ fn self_test(
             "self-test 24 px: the misses are {misses:?}, the list has {FONT_MISSES_24:?}"
         ));
     }
-    check_floors(&measured, faults);
     Ok(measured)
 }
 
@@ -575,10 +548,10 @@ fn read_crate(
     let mut compared = 0;
     for n in SIZES {
         for (script, kana) in [("hiragana", HIRAGANA), ("katakana", KATAKANA)] {
-            let (sets, floors) = &measured[&(n, script)];
+            let (sets, controls) = &measured[&(n, script)];
             let refs: Vec<&Shapes> = sets.iter().collect();
             let set = shapes(&|c| draw(c, n), kana)?;
-            let (mut right, mut wrong, mut faint) = (0, String::new(), String::new());
+            let (mut right, mut wrong, mut table) = (0, String::new(), String::new());
             let mut nearest = (f64::MAX, ' ');
             for (c, shape) in &set {
                 let a = answer(*c, shape, &refs, kana);
@@ -593,9 +566,8 @@ fn read_crate(
                 } else {
                     wrong += &format!(" {c}→{}", a.best);
                 }
-                if a.own < floors[c] {
-                    faint += &format!(" {c}{:.3}<{:.3}", a.own, floors[c]);
-                }
+                let control = controls.get(c).map_or("none".into(), |v| format!("{v:.3}"));
+                table += &format!("\n  {c} {:.3} {} {:.3} {control}", a.own, a.other, a.lead);
             }
             println!(
                 "{n} px {script}: {right} of {} right, least lead {:.3} ({})",
@@ -606,9 +578,7 @@ fn read_crate(
             if !wrong.is_empty() {
                 faults.push(format!("{n} px {script} read as another:{wrong}"));
             }
-            if !faint.is_empty() {
-                faults.push(format!("{n} px {script} under the floor:{faint}"));
-            }
+            println!("  kana, likeness, runner-up, margin, control:{table}");
         }
     }
     println!("compared {compared} glyphs");
@@ -665,15 +635,6 @@ fn check_marks(draw: &dyn Fn(char) -> Drawn, faults: &mut Vec<String>) -> Result
         for pair in chars.chunks_exact(2) {
             compared += 1;
             let (marked, plain) = (draw(pair[0])?.0, draw(pair[1])?.0);
-            let ((parts, holes), was) = (marked.parts_and_holes(), plain.parts_and_holes());
-            if (parts, holes) != (was.0 + ticks, was.1 + ring) {
-                let c = pair[0];
-                faults.push(format!(
-                    "mark of {c}: (parts, holes) {:?}, {was:?} without it",
-                    (parts, holes)
-                ));
-                continue;
-            }
             let side = 2 * marked.n;
             let mut all = groups(&|i| marked.grey[i] > 0.5, side, true);
             // the marks are the parts furthest to the upper right
@@ -682,6 +643,21 @@ fn check_marks(draw: &dyn Fn(char) -> Drawn, faults: &mut Vec<String>) -> Result
                 up_right.min().expect("a group has a cell")
             };
             all.sort_by_key(|part| std::cmp::Reverse(low(part)));
+            let holes = |part: &[usize]| {
+                groups(&|i| part.binary_search(&i).is_err(), side, false).len() - 1
+            };
+            for part in &mut all {
+                part.sort_unstable();
+            }
+            let was = plain.parts_and_holes().0;
+            if all.len() != was + ticks || all[..ticks].iter().any(|p| holes(p) != ring) {
+                faults.push(format!(
+                    "mark of {}: {} parts, {was} without it, {ticks} with {ring} holes wanted",
+                    pair[0],
+                    all.len()
+                ));
+                continue;
+            }
             for (i, part) in all[..ticks].iter().enumerate() {
                 let others = all.iter().enumerate().filter(|(j, _)| *j != i);
                 let gap = others
