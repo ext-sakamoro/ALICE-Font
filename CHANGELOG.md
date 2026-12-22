@@ -12,6 +12,13 @@ All notable changes to ALICE-Font will be documented in this file.
 - CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
+### 追加 (0.12.1)
+
+版: `alice-font` 0.12.0 → 0.12.1 (足すだけ 既存の値は 1 bit も変わらず、`FONT_SEMANTICS_ID` も同じ)
+
+- **Added:** `outline::signed_distances(glyph, points)`: 呼び出し側が指定した点 (em の座標、tile の外でもよい、順番は自由) から、塗られた領域の境界までの符号付き距離を `f64` で返す `rasterize` の 64 × 64 の点と同じ測り方で、`rasterize` もこの関数を通る 決まった画素の大きさで字を描く側が、画素の中心で直接測り、表の補間を挟まずに済む 塗られた領域が無い輪郭は全部の点で `f64::INFINITY`
+- **Added:** `RasterizeError::UnusableSample { index }`: 点の座標が有限でないか、大きさが `f32::MAX` を超える (`rasterize` は返さない)
+
 ### 破壊的変更 (0.12.0)
 
 版: `alice-font` 0.11.0 → 0.12.0

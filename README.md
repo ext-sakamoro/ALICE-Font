@@ -87,7 +87,7 @@ and the union is returned as a `GlyphSdf`.
 | [`layout`] | Paragraph layout in integer font units — line breaking with JIS X 4051 kinsoku (strict / loose, hanging full stops and commas), Latin word breaks, style spans, advances from a `GlyphMetrics` (a bezier font's `hmtx`, or the procedural glyphs rounded once); the same bits natively and on wasm32 |
 | [`shaper`] | Text shaper — kerning, horizontal advance, line layout |
 | [`game`] | `TextEffect` — canonical spec for outline / shadow / glow / gradient / dissolve / … |
-| [`outline`] | `OutlineGlyph` polygon contours — shader packing, and `rasterize` → `Result<GlyphSdf, RasterizeError>` (exact signed distance to the non-zero-winding region, tile `TILE_EM_*`; refuses non-finite input and outlines over `RASTER_MAX_*`) |
+| [`outline`] | `OutlineGlyph` polygon contours — shader packing, and `rasterize` → `Result<GlyphSdf, RasterizeError>` (exact signed distance to the non-zero-winding region, tile `TILE_EM_*`; refuses non-finite input and outlines over `RASTER_MAX_*`), and `signed_distances` → the same exact distance in `f64` at any points the caller names (e.g. the pixel centres of a glyph drawn at a known size) |
 | [`license`] | Font-license tracking (per-title, platform, seat-limit, 32-byte wire format) |
 | [`sdf_bridge`] (feature `sdf`) | `Stroke` / `GlyphSkeleton` → `alice_sdf::Sdf2dNode` parametric adapter (Milestone A.3、2026-08-06) |
 

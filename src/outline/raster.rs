@@ -11,11 +11,13 @@
 //!    in its interior.
 //! 2. A piece is on the boundary when the winding number is zero on exactly one of its two sides
 //!    (tested just beside its midpoint, closer than any other edge).
-//! 3. Each sample is the distance to the nearest boundary piece, negative where the winding number
+//! 3. Each sample ([`signed_distances`]; [`rasterize`] takes its samples at the texel centres of
+//!    the tile) is the distance to the nearest boundary piece, negative where the winding number
 //!    is non-zero.
 //!
 //! All arithmetic is `f64` `+ - * /` and [`alice_det_math::ops::sqrt64`], each correctly rounded,
-//! so the output is bit-identical on every platform. Values are in em units, cast to `f32` once.
+//! so the output is bit-identical on every platform. Values are in em units; [`rasterize`] casts
+//! them to `f32` once.
 //!
 //! Author: Moroya Sakamoto
 
@@ -64,6 +66,13 @@ pub enum RasterizeError {
     },
     /// The advance is NaN or infinite
     NonFiniteAdvance,
+    /// A coordinate of a point given to [`signed_distances`] is NaN, infinite, or beyond
+    /// `f32::MAX` in magnitude (the range of the outline's own coordinates, where no square
+    /// overflows)
+    UnusableSample {
+        /// index of the point
+        index: usize,
+    },
     /// More points than [`RASTER_MAX_POINTS`]
     TooManyPoints {
         /// points in the outline
@@ -95,6 +104,12 @@ impl core::fmt::Display for RasterizeError {
                 )
             }
             Self::NonFiniteAdvance => write!(f, "outline advance is not finite"),
+            Self::UnusableSample { index } => {
+                write!(
+                    f,
+                    "sample point {index} is not finite or is beyond f32::MAX"
+                )
+            }
             Self::TooManyPoints { points, max } => {
                 write!(f, "outline has {points} points, more than {max}")
             }
@@ -137,43 +152,103 @@ struct Seg {
 /// than [`RASTER_MAX_POINTS`] points or [`RASTER_MAX_CONTOURS`] contours, or its edges cut into
 /// more than [`RASTER_MAX_PIECES`] pieces. Nothing is rasterised then.
 pub fn rasterize(glyph: &OutlineGlyph) -> Result<GlyphSdf, RasterizeError> {
-    check(glyph)?;
     let mut sdf = GlyphSdf::empty();
     sdf.advance = glyph.advance;
     sdf.bbox_min = Point2::new(TILE_EM_LEFT, TILE_EM_BOTTOM);
     sdf.bbox_max = Point2::new(TILE_EM_RIGHT, TILE_EM_TOP);
-
-    let segs = segments(glyph);
-    let boundary = boundary_pieces(&segs)?;
-    if boundary.is_empty() {
-        return Ok(sdf);
-    }
 
     let n = GLYPH_SDF_SIZE as f64;
     let left = f64::from(TILE_EM_LEFT);
     let bottom = f64::from(TILE_EM_BOTTOM);
     let w = f64::from(TILE_EM_RIGHT) - left;
     let h = f64::from(TILE_EM_TOP) - bottom;
-    let grid = PieceGrid::new(&boundary);
-    let mut row = Vec::new();
-    let mut near = 0usize;
-    let mut seen = alloc::vec![u32::MAX; boundary.len()];
-    let mut stamp = 0u32;
+    let mut centres = Vec::with_capacity(GLYPH_SDF_SIZE * GLYPH_SDF_SIZE);
     for py in 0..GLYPH_SDF_SIZE {
         let y = bottom + (py as f64 + 0.5) / n * h;
-        row_crossings(&segs, y, &mut row);
         for px in 0..GLYPH_SDF_SIZE {
             let x = left + (px as f64 + 0.5) / n * w;
-            let (d2, at) = grid.nearest(&boundary, x, y, near, &mut seen, stamp);
-            stamp += 1;
-            near = at;
-            let d = alice_det_math::ops::sqrt64(d2);
-            let wind: i32 = row.iter().filter(|c| x < c.0).map(|c| c.1).sum();
-            let signed = if wind != 0 { -d } else { d };
-            sdf.data[py * GLYPH_SDF_SIZE + px] = signed as f32;
+            centres.push([x, y]);
+        }
+    }
+    for (texel, signed) in sdf.data.iter_mut().zip(signed_distances(glyph, &centres)?) {
+        // an outline with no filled region is infinitely far everywhere: the texel keeps its 1.0
+        if signed.is_finite() {
+            *texel = signed as f32;
         }
     }
     Ok(sdf)
+}
+
+/// The exact signed distance (em) from each of `points` (em, `[x, y]`, the baseline at y = 0) to
+/// the boundary of the filled region of `glyph`: negative inside, positive outside.
+///
+/// The same measurement as [`rasterize`], at the points the caller names instead of the texel
+/// centres of the tile, and not narrowed to `f32`: a caller that draws a glyph at a known pixel
+/// size measures at its own pixel centres, with nothing interpolated in between. The points may
+/// lie anywhere, also outside the tile, in any order; the order does not change a value. Runs of
+/// points with the same y are measured faster than points whose y keeps changing.
+///
+/// The result has one distance per point, in the order of `points`. An outline with no filled
+/// region gives `f64::INFINITY` for every point.
+///
+/// # Errors
+///
+/// As [`rasterize`], and [`RasterizeError::UnusableSample`] when a point is not finite or is
+/// beyond `f32::MAX` in magnitude. Nothing is measured then.
+///
+/// # Example
+///
+/// ```
+/// use alice_font::outline::{signed_distances, OutlineGlyph};
+///
+/// let square = OutlineGlyph {
+///     codepoint: '\u{25A0}',
+///     contours: vec![vec![[0.25, 0.0], [0.75, 0.0], [0.75, 0.5], [0.25, 0.5]]],
+///     advance: 1.0,
+/// };
+/// let d = signed_distances(&square, &[[0.5, 0.25], [1.0, 0.25]])?;
+/// assert_eq!(d, [-0.25, 0.25]);
+/// # Ok::<(), alice_font::outline::RasterizeError>(())
+/// ```
+pub fn signed_distances(
+    glyph: &OutlineGlyph,
+    points: &[[f64; 2]],
+) -> Result<Vec<f64>, RasterizeError> {
+    check(glyph)?;
+    let limit = f64::from(f32::MAX);
+    let usable = |v: f64| v.abs() <= limit;
+    if let Some(index) = points.iter().position(|p| !(usable(p[0]) && usable(p[1]))) {
+        return Err(RasterizeError::UnusableSample { index });
+    }
+    let segs = segments(glyph);
+    let boundary = boundary_pieces(&segs)?;
+    if boundary.is_empty() {
+        return Ok(alloc::vec![f64::INFINITY; points.len()]);
+    }
+
+    let reach = points
+        .iter()
+        .flatten()
+        .fold(1.0, |m, v| law_max_f64(m, v.abs()));
+    let grid = PieceGrid::new(&boundary, reach);
+    let mut out = Vec::with_capacity(points.len());
+    let mut row = Vec::new();
+    let mut row_y = None;
+    let mut near = 0usize;
+    // the point each piece was last measured for (its index + 1; 0 before any)
+    let mut seen = alloc::vec![0usize; boundary.len()];
+    for (i, &[x, y]) in points.iter().enumerate() {
+        if row_y != Some(y) {
+            row_crossings(&segs, y, &mut row);
+            row_y = Some(y);
+        }
+        let (d2, at) = grid.nearest(&boundary, x, y, near, &mut seen, i + 1);
+        near = at;
+        let d = alice_det_math::ops::sqrt64(d2);
+        let wind: i32 = row.iter().filter(|c| x < c.0).map(|c| c.1).sum();
+        out.push(if wind != 0 { -d } else { d });
+    }
+    Ok(out)
 }
 
 /// The crossings of the ray toward +x at height `y`: `(x, +1 up / −1 down)` for each edge
@@ -211,12 +286,13 @@ struct PieceGrid {
     /// bounding box of each piece: (min x, min y, max x, max y)
     boxes: Vec<[f64; 4]>,
     /// `E` of the skip test in [`Self::nearest`]: `8 u M`, `M` the largest coordinate magnitude
-    /// of any piece or sample (at least 1: the samples lie in the tile, within 1 em of 0)
+    /// of any piece or sample (at least 1)
     slack: f64,
 }
 
 impl PieceGrid {
-    fn new(pieces: &[Seg]) -> Self {
+    /// `reach`: the largest coordinate magnitude of the samples, at least 1
+    fn new(pieces: &[Seg], reach: f64) -> Self {
         let boxes: Vec<[f64; 4]> = pieces
             .iter()
             .map(|s| {
@@ -252,7 +328,7 @@ impl PieceGrid {
         let m = boxes
             .iter()
             .flat_map(|b| b.iter())
-            .fold(1.0f64, |m, v| law_max_f64(m, v.abs()));
+            .fold(reach, |m, v| law_max_f64(m, v.abs()));
         let mut g = Self {
             x0,
             y0,
@@ -326,8 +402,8 @@ impl PieceGrid {
         x: f64,
         y: f64,
         start: usize,
-        seen: &mut [u32],
-        stamp: u32,
+        seen: &mut [usize],
+        stamp: usize,
     ) -> (f64, usize) {
         let mut best = dist2(&pieces[start], x, y);
         seen[start] = stamp;
@@ -669,6 +745,47 @@ mod tests {
         }
     }
 
+    /// points anywhere, near and far: each distance is the every-piece value, bit for bit
+    #[test]
+    fn distances_at_random_points_are_bit_identical_to_the_every_piece_distances() {
+        let mut r = Lcg(0xD157);
+        let mut compared = 0;
+        for k in 0..40 {
+            let contours = (0..1 + k % 3)
+                .map(|_| {
+                    let n = 3 + (r.next() * 12.0) as usize;
+                    (0..n)
+                        .map(|_| [r.next() * 1.4 - 0.2, r.next() * 1.4 - 0.4])
+                        .collect()
+                })
+                .collect();
+            let g = glyph(contours);
+            let segs = segments(&g);
+            let boundary = boundary_pieces(&segs).unwrap();
+            assert!(!boundary.is_empty());
+            // spans of 2, 20, .. 2e6 em around the glyph
+            let points: Vec<[f64; 2]> = (0..700)
+                .map(|i| {
+                    let span = 2.0 * [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6][i % 7];
+                    let mut at = || (f64::from(r.next()) - 0.5) * span + 0.4;
+                    [at(), at()]
+                })
+                .collect();
+            let got = signed_distances(&g, &points).unwrap();
+            for (d, &[x, y]) in got.iter().zip(&points) {
+                let d2 = boundary
+                    .iter()
+                    .map(|s| dist2(s, x, y))
+                    .fold(f64::INFINITY, crate::law_float::law_min_f64);
+                let far = alice_det_math::ops::sqrt64(d2);
+                let every = if winding(&segs, x, y) != 0 { -far } else { far };
+                assert_eq!(d.to_bits(), every.to_bits(), "({x}, {y}): {d} vs {every}");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 28_000);
+    }
+
     /// two pieces whose distances to a sample differ by 1e-12 em (far below any fixed margin one
     /// might pick), the farther one in the sample's own cell (where the search starts), the nearer
     /// one several cells away: the search must still return the nearer one's value
@@ -696,15 +813,15 @@ mod tests {
             all[2] > all[0] && all[3] > all[0],
             "the stretch pieces must be farther: {all:?}"
         );
-        let g = PieceGrid::new(&pieces);
+        let g = PieceGrid::new(&pieces, 1.0);
         let (fx, _) = g.cell(far.ax, far.ay);
         let (nx, _) = g.cell(near.ax, near.ay);
         assert!(
             nx.abs_diff(fx) >= 4,
             "the pair must be cells apart: {fx} vs {nx}"
         );
-        let mut seen = vec![u32::MAX; pieces.len()];
-        let (got, at) = g.nearest(&pieces, x, y, 0, &mut seen, 0);
+        let mut seen = vec![0; pieces.len()];
+        let (got, at) = g.nearest(&pieces, x, y, 0, &mut seen, 1);
         assert_eq!(at, 1, "the nearer piece");
         assert_eq!(got.to_bits(), all[1].to_bits());
     }
