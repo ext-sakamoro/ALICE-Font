@@ -3,12 +3,15 @@
 //! `tests/data/previous-id/` holds what alice-font at 4b50232 wrote (the build whose identifier folded
 //! alice-det-math's whole identifier, `210bcb70…`). The files are that build's output, not made here: each
 //! carries the identifier computed under the old value, and its body is byte for byte what this build computes.
-//! The skeleton string is refused under every earlier identifier: it can hold kana, and the kana were redrawn.
+//! The skeleton string is refused under the identifiers before 0.12.0 (it can hold kana, and 0.12.0 redrew the kana)
+//! and reads under the one of 0.12.0.
 //! `tests/data/previous-id-3c75/` holds the same four forms written by d591d0e (identifier `3c75cddd…`, before the
 //! outline textures were folded): only the identifier differs from what this build writes.
 //! `tests/data/previous-id-68aa/` holds five forms written by d6d8e5e (0.11.0, identifier `68aa8928…`, before the kana
 //! were folded), the multi-outline form in the layout this build writes among them.
-//! The multi-outline form of the two earlier builds is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2) and 0.10.0
+//! `tests/data/previous-id-feab/` holds the same five forms written by d867b81 (0.12.0, identifier `feab51ef…`, before the
+//! printable ASCII chars, the heavy face and the skeleton strings were folded); its skeleton string is `あ森A`.
+//! The multi-outline form of the two earliest builds is the exception: 0.9.0 moved its chunk layout (24 contours a glyph, tag v2) and 0.10.0
 //! moved it again to three data textures (tag v3), so the files of v1 (4b50232) and v2 (d591d0e) still read under
 //! their own tags but are refused as the form this build writes.
 
@@ -22,7 +25,9 @@ use alice_font::semantics::{FONT_SEMANTICS_ID, PREVIOUS_SEMANTICS_IDS};
 use alice_font::shader::{
     pack_glyph_for_shader, pack_string_for_shader, AnalyticalGlyphPayload, MultiGlyphPayload,
 };
-use alice_font::skeleton_shader::{pack_skeleton_string, MultiSkeletonGlyphPayload};
+use alice_font::skeleton_shader::{
+    pack_skeleton_string, skeleton_lookup, MultiSkeletonGlyphPayload,
+};
 use alice_font::MetaFontParams;
 use alice_zip::law_id::LawIdHasher;
 
@@ -31,6 +36,10 @@ const OLD: &str = "210bcb70027cfb9415d15c7b752e2c0ee4350965ca8651285dc713af11736
 const BEFORE_TEXTURES: &str = "3c75cddd32266ff4e3a2ca00e15883197de3ed8c4f17f8ab0ddb1d22c40d1232";
 /// The identifier of 0.10.0 / 0.11.0 (d6d8e5e), before the kana were folded
 const BEFORE_KANA: &str = "68aa8928c5797f19583fa6e0eb1d51876e1ae0b5b69fe9d6ef65bd4d09c70a8e";
+
+/// The identifier of 0.12.0 (d867b81), before the printable ASCII chars, the heavy face and the skeleton strings
+/// were folded
+const BEFORE_ASCII: &str = "feab51ef385de11ef0a1b74e5a418ee49b755e486623900ed2cdc429e8c636b7";
 
 fn unhex(s: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -101,6 +110,14 @@ const FILES_68AA: Files = [
     include_bytes!("data/previous-id-68aa/multi-analytical.bin"),
     include_bytes!("data/previous-id-68aa/outline.bin"),
     include_bytes!("data/previous-id-68aa/skeleton.bin"),
+];
+
+/// What d867b81 (identifier `feab51ef…`) wrote for the same four forms
+const FILES_FEAB: Files = [
+    include_bytes!("data/previous-id-feab/analytical.bin"),
+    include_bytes!("data/previous-id-feab/multi-analytical.bin"),
+    include_bytes!("data/previous-id-feab/outline.bin"),
+    include_bytes!("data/previous-id-feab/skeleton.bin"),
 ];
 
 /// (file, the form's tag, the body this build computes) of the forms that can not hold kana
@@ -203,7 +220,68 @@ fn forms_stamped_before_the_kana_were_folded_still_read() {
     }
 }
 
-/// The skeleton strings the earlier builds stamped are refused, though this one ("三") holds no kana: the body does
+/// The forms d867b81 stamped under `feab51ef…` still read, the multi-outline one too: their bodies are byte for byte
+/// what this build computes, and only the identifier moved (the ASCII chars, the heavy face and the skeleton strings were folded in)
+#[test]
+fn forms_stamped_by_0_12_0_still_read() {
+    let before = unhex(BEFORE_ASCII);
+    assert!(PREVIOUS_SEMANTICS_IDS.contains(&before));
+    assert_ne!(FONT_SEMANTICS_ID, before);
+    let mut all = forms_of(&FILES_FEAB);
+    all.push((
+        include_bytes!("data/previous-id-feab/multi-outline.bin"),
+        <MultiOutlineGlyphPayload as StampedForm>::KIND,
+        pack_outline_string("ab", |_ch| Some(star_over_box()))
+            .expect("packs")
+            .stamp_body(),
+    ));
+    assert_eq!(all.len(), 4);
+    for (file, kind, body) in all {
+        let stored = LawIdHasher::new(kind, &before).bytes(&body).finish();
+        assert_eq!(
+            file[12..HEADER_LEN],
+            stored,
+            "the file carries the identifier under feab51ef"
+        );
+        assert_eq!(read(kind, file).expect("reads"), &body[..]);
+    }
+}
+
+/// The skeleton string d867b81 stamped under `feab51ef…` (a kana, a kanji and a Latin letter) reads: its body is
+/// byte for byte what this build computes. With one bit flipped in any byte of its identifier or body it does not
+#[test]
+fn a_skeleton_string_stamped_by_0_12_0_still_reads() {
+    let kind = <MultiSkeletonGlyphPayload as StampedForm>::KIND;
+    let before = unhex(BEFORE_ASCII);
+    assert!(PREVIOUS_SEMANTICS_IDS.contains(&before));
+    assert_ne!(FONT_SEMANTICS_ID, before);
+    let sans = MetaFontParams::sans_regular();
+    let body = pack_skeleton_string("あ森A", skeleton_lookup(&sans))
+        .expect("packs")
+        .stamp_body();
+    let file = FILES_FEAB[3];
+    let stored = LawIdHasher::new(kind, &before).bytes(&body).finish();
+    assert_eq!(
+        file[12..HEADER_LEN],
+        stored,
+        "the file carries the identifier under feab51ef"
+    );
+    assert_eq!(read(kind, file).expect("reads"), &body[..]);
+    for at in 12..file.len() {
+        let mut changed = file.to_vec();
+        changed[at] ^= 1;
+        assert!(
+            matches!(
+                read(kind, &changed),
+                Err(StampError::SemanticsMismatch { .. })
+            ),
+            "byte {at} changed and it read"
+        );
+    }
+    assert_eq!(file.len(), HEADER_LEN + body.len());
+}
+
+/// The skeleton strings the builds before that stamped are refused, though this one ("三") holds no kana: the body does
 /// not say what it holds. The same body stamped by this build reads.
 #[test]
 fn skeleton_strings_stamped_before_the_kana_were_redrawn_are_refused() {

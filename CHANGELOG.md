@@ -6,11 +6,20 @@ All notable changes to ALICE-Font will be documented in this file.
 
 ### Added
 
+- `outline::heavy`: 太い書体の 7 字 (`E x t o r i a`) の輪郭を、字ごとの作図の式と 9 つの太さ (`Thickness`、大文字の高さに対する割合) から作る `outline(ch)` は書体の太さで、`outline_with(ch, &Thickness)` は渡した太さで返し、7 字の外と、字の穴やつなぎ目が閉じる太さは `None` 輪郭どうしは重ならず、三角関数は呼ばない (`tests/heavy_face.rs` が出来た点だけから割合・交差・巻き方・丸みを測る)
 - `examples/outline_texture_parity/run.mjs`: 輪郭の texture を読む描画の page を headless Chromium で開き、そのままの page が PASS、page に持たせた変異 (`?mutant=y0` 番地の行を落とす / `w-1` `w+1` shader の texture 幅のずれ / `min-default` `min-linear` MIN_FILTER を NEAREST 以外に) がそれぞれ FAIL でなければ exit 1 (`--hardware` は software の renderer を拒否) `vert-lowp` (vertex の段の字の sampler を precision 指定なしに) は red か green かを数えて出す 測定: SwiftShader と data-centre 向け GPU (ANGLE Vulkan / GL-EGL) の 3 つで PASS と 5 変異の FAIL、`vert-lowp` は GL-EGL だけが link で拒否 (red 1 / 3) page の行は `parity: … PASS|FAIL` の判定語を出す 許容の導出で `x_em` の丸めを片側約 4.2e-6 em と書き直す
 - `examples/lattice_texture_parity`: lattice の shader (輪郭の texture と変位の texture `uDisp` を読む) の描画を、CPU で解いた同じ格子の描画と画素ごとに比べる page を書く 変位の block が texture の 2 行目に折り返す文を含む (既定 `n = 4` で 1 行 341 block の 343 字、`n = 64` で 1 行 2,046 / 2,048 texel の 33 字) CPU 側は変位の texture を読まずに各字の `GlyphLattice` から解くので、block の位置の誤りは画素の差に出る 許容は場面ごとに場面の値 (行の長さ、canvas への合わせ方、anti-alias の幅、格子の `||J^-1||`、最大の変位) から f32 の丸めだけで出る差として導く (`n = 4` 20 px/em で 37 段、`n = 64` 48 px/em で 4 段) 最大の項は画素の字枠上の点で、行の長さに比例する `x_em` を通るため長い行ほど丸めが大きい 別の字の block を読む 5 通り (次の block、前の block、行の欠落、`uLatticePerRow = P - 1` と `P + 1` が指す block) について、動く字ごとに自分の画素の最大の差を取り、その最小が許容を超えない場面は書き出さずに exit 2 (字ごとに見るのは、実際の `uLatticePerRow` の 1 ずれが `P - 1` 以降の字しか読み違えないため) 全字を同じ変位にした `floor` と、`P - 2` 以降の字だけを同じ変位にした `floor-tail` (page 全体の最大では通ってしまう場面) で確かめる `n = 4` の許容 37 段は値域の約 14 % なので、この場面が示すのは block の番地の正しさで、値の一致は許容 4 段の `n = 64` が示す `examples/lattice_texture_parity/run.mjs` が page を headless Chromium で開き、そのままの page が PASS、page に持たせた変異 (`?mutant=per-row+1` / `per-row-1` / `row`) がそれぞれ FAIL でなければ、また `parity:` の行が無い・error が出た時も exit 1 (`--hardware` は software の renderer を拒否) 測定: SwiftShader は `n = 4` が最大 1 段、`n = 64` が 0 段 data-centre 向け GPU (ANGLE Vulkan / GL-EGL) は `n = 4` が最大 2 段 (11 画素、点の差 3.4e-5 em)、`n = 64` が 1 段 `uLatticePerRow` を +1 / -1 にした変異と行の項を外した変異は、`run.mjs` で両 back end と SwiftShader の 2 場面すべて最大 255 段の差で FAIL `probe` を付けると GPU が解いた点と距離を float の target で読み戻し、CPU との差を出す
 - `examples/lattice_texture_parity`: 変異 `contour-block` を足す (字の最初の輪郭を、texture の番地でなく旧来の字ごとの block `glyphIdx × 24` から取る) `run.mjs` はこれも FAIL を求める
 - CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
+
+### 破壊的変更 (0.13.0)
+
+版: `alice-font` 0.12.0 → 0.13.0
+
+- **Breaking:** `FONT_SEMANTICS_ID` を `feab51ef385de11ef0a1b74e5a418ee49b755e486623900ed2cdc429e8c636b7` (0.12.0) から `0000000000000000000000000000000000000000000000000000000000000003` に動かした 記録 bit を 3 つ足した: 印字できる ASCII 95 字を名前つきの 7 つの設定で描いた骨組みと場 (`ascii skeletons and fields`)、太い書体の点 (`heavy face outlines`)、骨組みを持つ全部の字の骨組みの列の本体 (`skeleton strings`) 既存の 10 の記録 bit と字形は変わらない
+- `law_stamp::read` は 0.12.0 (`feab51ef…`) が刻印した form を、骨組みの列 (`MultiSkeletonGlyphPayload`) も含めて読む 骨組みの列は、0.12.0 の build が作る本体と今の本体が全部の字で同じ事を記録 bit で固定した それより前の識別子の骨組みの列は、仮名を描き直す前の物なので従来どおり拒否する
+- 移行 (利用側): `alice-font` の要求を `0.13` に上げる 保存した form を作り直す必要はない
 
 ### 破壊的変更 (0.12.0)
 

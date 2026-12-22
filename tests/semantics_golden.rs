@@ -9,12 +9,14 @@
 
 use alice_font::font_dsl::dsl_lookup;
 use alice_font::game::{style_glyph, Color4, EffectStack, GameTextStyle, TextEffect};
-use alice_font::glyph::{GlyphGenerator, GlyphSdf};
+use alice_font::glyph::{GlyphGenerator, GlyphSdf, GlyphSkeleton};
 use alice_font::glyph_dispatcher;
+use alice_font::law_stamp::StampedForm;
 use alice_font::medial_axis::extract_medial_axis;
+use alice_font::outline::heavy;
 use alice_font::outline::{pack_outline_for_shader, pack_outline_string, rasterize, OutlineGlyph};
 use alice_font::shader::pack_glyph_for_shader;
-use alice_font::skeleton_shader::pack_skeleton_string;
+use alice_font::skeleton_shader::{pack_skeleton_string, skeleton_lookup, SkeletonGlyph};
 use alice_font::{MetaFontParams, PenModel};
 
 use sha2::{Digest, Sha256};
@@ -163,6 +165,169 @@ fn kana_skeletons_and_fields() {
         "kana skeletons and fields",
         &out,
         "c9be2d04c7e1647700ab97db80b1bfb7b28e4c16c8304a01ea150410cae7e65e",
+    );
+}
+
+/// The named parameter sets, in the order pin 11 walks them
+fn presets() -> [MetaFontParams; 7] {
+    [
+        MetaFontParams::sans_regular(),
+        MetaFontParams::sans_hairline(),
+        MetaFontParams::sans_bold(),
+        MetaFontParams::serif_regular(),
+        MetaFontParams::serif_italic(),
+        MetaFontParams::mono_regular(),
+        MetaFontParams::display_heavy(),
+    ]
+}
+
+/// One glyph of pin 11: the preset, the char, the skeleton and the field with its box
+fn push_ascii_glyph(
+    out: &mut Vec<u8>,
+    preset: u32,
+    ch: char,
+    params: &MetaFontParams,
+    skeleton: &GlyphSkeleton,
+) {
+    out.extend_from_slice(&preset.to_le_bytes());
+    out.extend_from_slice(&u32::from(ch).to_le_bytes());
+    let strokes = &skeleton.strokes[..skeleton.stroke_count];
+    out.extend_from_slice(&u32::try_from(strokes.len()).expect("fits").to_le_bytes());
+    for s in strokes {
+        for p in [s.p0, s.p1, s.p2, s.p3] {
+            push_f32(out, p.x);
+            push_f32(out, p.y);
+        }
+    }
+    push_f32(out, skeleton.advance);
+    let sdf = GlyphGenerator::new(params).generate_from_skeleton(skeleton);
+    out.extend_from_slice(&sdf_bytes(&sdf));
+    for p in [sdf.bbox_min, sdf.bbox_max] {
+        push_f32(out, p.x);
+        push_f32(out, p.y);
+    }
+}
+
+/// Pin 11 — every printable ASCII char under every named parameter set: the skeleton, the field and its box
+/// (pin 2 holds the field of one letter under one set, so a change of any other letter did not move it)
+#[test]
+fn ascii_skeletons_and_fields() {
+    let mut out = Vec::new();
+    let mut drawn = 0;
+    for (i, params) in (0u32..).zip(presets()) {
+        for ch in ' '..='~' {
+            let skeleton = glyph_dispatcher::skeleton(ch, &params).expect("printable ASCII");
+            push_ascii_glyph(&mut out, i, ch, &params, &skeleton);
+            drawn += 1;
+        }
+    }
+    println!("ascii glyphs hashed: {drawn}, bytes {}", out.len());
+    assert_eq!(drawn, 7 * 95);
+    assert_golden(
+        "ascii skeletons and fields",
+        &out,
+        "0000000000000000000000000000000000000000000000000000000000000001",
+    );
+}
+
+/// Pin 11 sees one point of one letter: the last end point of `E` moved by one step of its f32
+#[test]
+fn ascii_bytes_see_one_moved_point() {
+    let params = MetaFontParams::sans_regular();
+    let skeleton = glyph_dispatcher::skeleton('E', &params).expect("E");
+    let mut moved = skeleton;
+    let last = &mut moved.strokes[skeleton.stroke_count - 1].p3.x;
+    *last = f32::from_bits(last.to_bits() + 1);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    push_ascii_glyph(&mut a, 0, 'E', &params, &skeleton);
+    push_ascii_glyph(&mut b, 0, 'E', &params, &moved);
+    assert_eq!(a.len(), b.len());
+    assert!(golden_mismatch(&b, &hex(&sha256(&a))).is_some());
+}
+
+/// Pin 12 — the points of the heavy face: each char, its contours and its advance
+#[test]
+fn heavy_face_outlines() {
+    let (mut out, mut points) = (Vec::new(), 0);
+    for ch in heavy::CHARS {
+        let g = heavy::outline(ch).expect("a char of the face");
+        out.extend_from_slice(&u32::from(ch).to_le_bytes());
+        let contours = u32::try_from(g.contours.len()).expect("fits");
+        out.extend_from_slice(&contours.to_le_bytes());
+        for c in &g.contours {
+            out.extend_from_slice(&u32::try_from(c.len()).expect("fits").to_le_bytes());
+            for v in c.iter().flatten() {
+                push_f32(&mut out, *v);
+            }
+            points += c.len();
+        }
+        push_f32(&mut out, g.advance);
+    }
+    println!("heavy points hashed: {points}, bytes {}", out.len());
+    assert_eq!(points, 417);
+    assert_golden(
+        "heavy face outlines",
+        &out,
+        "0000000000000000000000000000000000000000000000000000000000000002",
+    );
+}
+
+/// Appends the body of every string made from the chars `glyph` has, found by asking for every Unicode scalar value:
+/// each char alone, then the chars in code point order cut into whole fours and whole fives (a block holds four). Each
+/// is preceded by the source, its chars and the body's length. Returns (chars, strings)
+fn push_skeleton_strings(
+    out: &mut Vec<u8>,
+    source: u32,
+    glyph: impl Fn(char) -> Option<SkeletonGlyph>,
+) -> (usize, usize) {
+    let chars: Vec<char> = ('\0'..=char::MAX).filter(|&c| glyph(c).is_some()).collect();
+    let mut strings = 0;
+    for size in [1, 4, 5] {
+        for part in chars.chunks_exact(size) {
+            let text: String = part.iter().collect();
+            let body = pack_skeleton_string(&text, &glyph)
+                .expect("every char has a glyph")
+                .stamp_body();
+            out.extend_from_slice(&source.to_le_bytes());
+            out.extend_from_slice(&u32::try_from(size).expect("fits").to_le_bytes());
+            for ch in part {
+                out.extend_from_slice(&u32::from(*ch).to_le_bytes());
+            }
+            out.extend_from_slice(&u32::try_from(body.len()).expect("fits").to_le_bytes());
+            out.extend_from_slice(&body);
+            strings += 1;
+        }
+    }
+    (chars.len(), strings)
+}
+
+/// The strings of both sources: the dispatcher's skeletons under each named parameter set, then the table of
+/// `font_dsl`. The counts are read off the tables: 95 ASCII + U+3000 + 165 kana + 333 kanji whose parts all have
+/// strokes = 594 chars a set, 70 chars in the table
+fn skeleton_strings() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut strings = 0;
+    for (source, params) in (0u32..).zip(presets()) {
+        let made = push_skeleton_strings(&mut out, source, skeleton_lookup(&params));
+        assert_eq!(made, (594, 594 + 148 + 118), "parameter set {source}");
+        strings += made.1;
+    }
+    let made = push_skeleton_strings(&mut out, 7, dsl_lookup);
+    assert_eq!(made, (70, 70 + 17 + 14), "the table");
+    strings += made.1;
+    println!("skeleton strings: {strings}, bytes {}", out.len());
+    assert_eq!(strings, 6121);
+    out
+}
+
+/// Pin 13 — the stamped body of the skeleton strings of every char that has a skeleton. `alice_font::law_stamp` reads
+/// a skeleton string stamped under an earlier identifier only when that identifier's build gives these bits
+#[test]
+fn skeleton_string_bodies() {
+    assert_golden(
+        "skeleton strings",
+        &skeleton_strings(),
+        "0000000000000000000000000000000000000000000000000000000000000004",
     );
 }
 

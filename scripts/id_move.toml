@@ -12,11 +12,12 @@ path = "alice_font::semantics::FONT_SEMANTICS_ID"
 previous = "alice_font::semantics::PREVIOUS_SEMANTICS_IDS"
 # the tests that reproduce the bits of the value this move replaces (the base's value): each must pass, and
 # fail once that value is taken out of the list (scripts/id_move_check.py runs both). The tests of the earlier
-# values 210bcb70 and 3c75cddd (old_stamped_forms_read_and_their_bodies_are_what_this_build_computes and
-# forms_stamped_before_the_textures_were_folded_still_read) still run in the suite; they are not listed here
-# because they do not depend on 68aa8928.
+# values 210bcb70, 3c75cddd and 68aa8928 (old_stamped_forms_read_and_their_bodies_are_what_this_build_computes,
+# forms_stamped_before_the_textures_were_folded_still_read and forms_stamped_before_the_kana_were_folded_still_read)
+# still run in the suite; they are not listed here because they do not depend on feab51ef.
 previous-tests = [
-    "tests/previous_id_artifacts.rs::forms_stamped_before_the_kana_were_folded_still_read",
+    "tests/previous_id_artifacts.rs::forms_stamped_by_0_12_0_still_read",
+    "tests/previous_id_artifacts.rs::a_skeleton_string_stamped_by_0_12_0_still_reads",
 ]
 
 [[id]]

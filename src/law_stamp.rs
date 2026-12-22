@@ -15,14 +15,15 @@
 //! # Earlier identifiers
 //!
 //! `read` takes a stamp made under a value of [`PREVIOUS_SEMANTICS_IDS`] as well, for the forms those builds
-//! computed to the same bytes. The skeleton string is not one of them: it can hold kana, those builds drew other
-//! kana, and the body does not say which characters it holds. Any other identifier is a [`StampError::SemanticsMismatch`].
+//! computed to the same bytes. The skeleton string is one of them under `feab51ef…` (0.12.0) only: it can hold kana,
+//! the builds before that drew other kana, and the body does not say which characters it holds. Any other identifier
+//! is a [`StampError::SemanticsMismatch`].
 
 use alloc::vec::Vec;
 
 use alice_zip::law_id::LawIdHasher;
 
-use crate::semantics::{FONT_SEMANTICS_ID, PREVIOUS_SEMANTICS_IDS};
+use crate::semantics::{hex32, FONT_SEMANTICS_ID, PREVIOUS_SEMANTICS_IDS};
 
 /// The envelope magic: a non-ASCII first byte (so no ASCII magic of another format collides, and a
 /// transfer that strips the eighth bit changes it), then `ALF`, then the usual CR LF ^Z LF.
@@ -74,10 +75,23 @@ pub fn law_id(kind: &[u8], body: &[u8]) -> [u8; 32] {
         .finish()
 }
 
+/// The earlier identifiers whose builds packed every skeleton string to the bytes this build packs, by value. The body
+/// does not say which characters it holds, so an identifier belongs here only when no glyph of either source
+/// ([`crate::skeleton_shader::skeleton_lookup`] under every named parameter set, [`crate::font_dsl::dsl_lookup`]) moved:
+///
+/// - `feab51ef…` (0.12.0): the same, its build gives the recorded bits `skeleton strings` of `tests/semantics_golden.rs`
+/// - `68aa8928…`, `3c75cddd…`, `210bcb70…`: not the same, the kana were redrawn after them (0.12.0)
+///
+/// When [`FONT_SEMANTICS_ID`] moves, the identifier it leaves needs the same answer: it is added only when its build
+/// gives the recorded bits `skeleton strings` too. When those bits moved, no value stays here.
+const SAME_SKELETON_IDS: &[[u8; 32]] = &[hex32(
+    "feab51ef385de11ef0a1b74e5a418ee49b755e486623900ed2cdc429e8c636b7",
+)];
+
 /// The earlier identifiers whose builds computed the form `kind` to the same bytes
 fn earlier_ids(kind: &[u8]) -> &'static [[u8; 32]] {
     if kind == <crate::skeleton_shader::MultiSkeletonGlyphPayload as StampedForm>::KIND {
-        &[]
+        SAME_SKELETON_IDS
     } else {
         PREVIOUS_SEMANTICS_IDS
     }
@@ -298,4 +312,17 @@ impl StampedEnvelope {
 #[cfg(feature = "serde")]
 pub fn seal<F: StampedForm>(form: &F) -> StampedEnvelope {
     StampedEnvelope::seal(F::KIND, form.stamp_body())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PREVIOUS_SEMANTICS_IDS, SAME_SKELETON_IDS};
+
+    #[test]
+    fn the_identifiers_a_skeleton_string_reads_under_are_previous_ones() {
+        assert!(!SAME_SKELETON_IDS.is_empty());
+        for id in SAME_SKELETON_IDS {
+            assert!(PREVIOUS_SEMANTICS_IDS.contains(id), "{id:02x?}");
+        }
+    }
 }
