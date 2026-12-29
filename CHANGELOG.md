@@ -12,6 +12,13 @@ All notable changes to ALICE-Font will be documented in this file.
 - CI: `tools/real-font-join` の browser 版を毎回の push で確かめる job `real-font-join-browser` (wasm32-unknown-unknown と wasm-bindgen 0.2.129 で build し、headless Chromium で page を開いて `drive.mjs` が字の checksum を `LETTER_CHECKSUM` と照合する) あわせて `tools/real-font-join/Cargo.toml` に `[package.metadata.alice] surfaces = ["rust", "browser"]` を宣言する
 - `alice-sfnt`: `Font::weight_class` (`OS/2` の `usWeightClass`、表が無ければ `None`、表が field の手前で終われば `Truncated`、1..=1000 の外は `Malformed`) と、それを通す `outline::sfnt::SfntGlyphs::weight_class` 利用側は字形の font file と内蔵の表の太さが一致するかを確かめるのに使う 試験の期待値は crate と別に読んだ表の目録の値 (quad.ttf 400、pair.ttc の 2 face 400、letter-subset.ttf は表無し)
 
+### 変更 (0.12.2)
+
+版: `alice-font` 0.12.1 → 0.12.2 (速さだけ 公開の API と値は 1 bit も変わらず、`FONT_SEMANTICS_ID` も同じ)
+
+- **Changed:** `outline::rasterize` と `outline::signed_distances` を速くした 点から一番近い境界を探す時は、分かっている距離の届く升だけを見る 境界の片を求める時は、辺の中点の近くの辺と、その高さにかかる辺だけを見る 測定 (arm64、1 thread、2 つの書体の 660 字を 12 の大きさの画素の中心で測った 6,097,476 個の値は前の版と全部同じ): ドット書体の 583 字は 10.06 → 3.25 G cycle、輪郭の点が多い明朝の 77 字は 13.16 → 4.85 G cycle
+- 試験: 境界の片を、辺の組を全部計算する定義どおりの求め方と、順番も含めて bit で比べる (作った図形 400 個と字 76 個)
+
 ### 追加 (0.12.1)
 
 版: `alice-font` 0.12.0 → 0.12.1 (足すだけ 既存の値は 1 bit も変わらず、`FONT_SEMANTICS_ID` も同じ)
